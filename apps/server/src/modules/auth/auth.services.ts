@@ -90,6 +90,7 @@ export const signup = async (
 };
 
 export const verifyEmail = async (
+  res: Response,
   code: string,
 ): Promise<{ user: PublicUser }> => {
   const user = await User.findOne({
@@ -104,7 +105,10 @@ export const verifyEmail = async (
   user.isVerified = true;
   user.verificationToken = undefined as unknown as string;
   user.verificationTokenExpiresAt = undefined as unknown as Date;
+  user.lastLogin = new Date();
   await user.save();
+
+  setAuthCookie(res, signAuthToken(user._id.toString()));
 
   void sendWelcomeEmail(user.email, user.name).catch((error) => {
     logger.error(

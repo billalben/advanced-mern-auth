@@ -57,7 +57,7 @@ const VerifyEmailPage = () => {
 
     await verifyEmail(verificationCode)
       .then(() => {
-        navigate("/login");
+        navigate("/");
         toast.success("Email verified successfully");
       })
       .catch(() => {

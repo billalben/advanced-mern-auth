@@ -21,7 +21,7 @@ export const verifyEmail = async (
   res: Response,
 ): Promise<void> => {
   const { body } = getValidated<{ body: VerifyEmailInput }>(req);
-  const { user } = await service.verifyEmail(body.code);
+  const { user } = await service.verifyEmail(res, body.code);
   ok(res, user, "Email verified successfully");
 };
 
