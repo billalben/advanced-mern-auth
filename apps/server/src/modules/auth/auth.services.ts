@@ -147,7 +147,7 @@ export const logout = (res: Response): void => {
 
 export const forgotPassword = async (email: string): Promise<void> => {
   const user = await User.findOne({ email });
-  if (!user) throw AppError.badRequest("User not found");
+  if (!user) return;
 
   const resetToken = randomBytes(10).toString("hex");
   const resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);

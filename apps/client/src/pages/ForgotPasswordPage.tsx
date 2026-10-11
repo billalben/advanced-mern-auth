@@ -4,6 +4,7 @@ import type { FormEvent } from "react";
 import Input from "../components/Input";
 import { ArrowLeft, Loader, Mail } from "lucide-react";
 import { Link } from "react-router-dom";
+import toast from "react-hot-toast";
 import { useForgotPasswordMutation } from "../features/auth/mutations";
 
 const ForgotPasswordPage = () => {
@@ -15,8 +16,12 @@ const ForgotPasswordPage = () => {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await forgotPassword({ email });
-    setIsSubmitted(true);
+    try {
+      await forgotPassword({ email });
+      setIsSubmitted(true);
+    } catch {
+      toast.error("Something went wrong. Please try again.");
+    }
   };
 
   return (
