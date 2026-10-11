@@ -10,9 +10,12 @@ import { httpLogger } from "./shared/middlewares/logging/httpLogger";
 import { notFoundHandler } from "./shared/middlewares/errors/notFoundHandler";
 import { errorHandler } from "./shared/middlewares/errors/errorHandler";
 import { ok } from "./shared/http/response";
+import { env } from "./config/env";
 
 export const createApp = (): Express => {
   const app = express();
+
+  app.set("trust proxy", env.TRUST_PROXY);
 
   app.use(helmetMiddleware);
   app.use(corsMiddleware);
