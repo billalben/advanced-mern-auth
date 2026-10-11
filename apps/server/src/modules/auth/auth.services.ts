@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import type { Response } from "express";
 import { env } from "../../config/env";
 import { logger } from "../../config/logger";
@@ -65,9 +65,7 @@ export const signup = async (
   }
 
   const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  const verificationToken = Math.floor(
-    100_000 + Math.random() * 900_000,
-  ).toString();
+  const verificationToken = randomInt(100_000, 1_000_000).toString();
 
   const user = await User.create({
     name,
