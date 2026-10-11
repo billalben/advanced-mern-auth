@@ -7,17 +7,23 @@ const passwordSchema = z
   .regex(/[0-9]/, "Password must contain a number")
   .regex(/[^A-Za-z0-9]/, "Password must contain a special character");
 
+const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.email("Invalid email address"));
+
 export const signupSchema = z.object({
   body: z.object({
     name: z.string().trim().min(1, "Name is required"),
-    email: z.email("Invalid email address"),
+    email: emailSchema,
     password: passwordSchema,
   }),
 });
 
 export const loginSchema = z.object({
   body: z.object({
-    email: z.email("Invalid email address"),
+    email: emailSchema,
     password: z.string().min(1, "Password is required"),
   }),
 });
@@ -30,7 +36,7 @@ export const verifyEmailSchema = z.object({
 
 export const forgotPasswordSchema = z.object({
   body: z.object({
-    email: z.string().email("Invalid email address"),
+    email: emailSchema,
   }),
 });
 
