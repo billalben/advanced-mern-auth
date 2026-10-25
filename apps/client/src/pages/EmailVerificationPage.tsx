@@ -146,7 +146,9 @@ const VerifyEmailPage = () => {
             ))}
           </div>
           {errorMessage && (
-            <p className="my-2 font-semibold text-red-500">{errorMessage}</p>
+            <p role="alert" className="my-2 font-semibold text-red-500">
+              {errorMessage}
+            </p>
           )}
           <motion.button
             whileHover={{ scale: 1.05 }}

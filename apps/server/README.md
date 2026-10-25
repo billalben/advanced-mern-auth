@@ -43,7 +43,7 @@ any failure — there are no defaults for the security-sensitive keys.
 | Var | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `NODE_ENV` | no | `development` | `development` / `production` / `test` |
-| `PORT` | no | `5011` | Must match the client dev URL (see `apps/client/src/lib/api/client.ts`). |
+| `PORT` | no | `5011` | Target of the client's Vite `/api` dev proxy (see `apps/client/vite.config.ts`). |
 | `MONGODB_URI` | yes | — | e.g. `mongodb://127.0.0.1:27017` |
 | `JWT_SECRET` | yes | — | At least 32 characters. Also keys the token hashing HMAC. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
@@ -80,8 +80,8 @@ src/
 ### Middleware order
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
-`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `apiLimiter`
-on `/api` → `authRouter` → `notFoundHandler` → `errorHandler`.
+`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` →
+`apiLimiter` on `/api` → `authRouter` → `notFoundHandler` → `errorHandler`.
 
 ### Validation
 
@@ -113,6 +113,15 @@ mongoose document directly.
 - JWT is signed with `JWT_SECRET` and the payload `{ userId, ver }`.
 - Delivered as the `token` httpOnly cookie, `sameSite: "strict"`, `secure` only when `NODE_ENV === "production"`, 1-day max age.
 - `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support. It also loads the user and rejects the token when `ver` does not match `User.tokenVersion`; password resets increment that version, so previously issued JWTs stop working immediately.
+
+### Health & request IDs
+
+- `GET /health` (outside `/api`, not rate limited) pings MongoDB and returns
+  `200 { status: "ok", db: "connected" }` or `503` when the database is
+  unavailable.
+- `pino-http` assigns every request an ID: it reuses a valid `x-request-id`
+  header or generates a UUID, echoes it in the response header, and includes it
+  in request logs. Unhandled-error logs also carry `reqId`.
 
 ### Email
 

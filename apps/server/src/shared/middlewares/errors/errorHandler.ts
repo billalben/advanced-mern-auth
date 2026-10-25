@@ -5,7 +5,7 @@ import { logger } from "../../../config/logger";
 import { fail } from "../../http/response";
 import { formatZodError } from "../../http/zodFormatter";
 
-export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   if (err instanceof ZodError) {
     return fail(res, 400, "Validation failed", {
       code: "VALIDATION_ERROR",
@@ -22,6 +22,6 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     );
   }
 
-  logger.error({ err }, "Unhandled error");
+  logger.error({ err, reqId: req.id }, "Unhandled error");
   return fail(res, 500, "Internal server error");
 };

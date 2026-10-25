@@ -28,3 +28,18 @@ export const disconnectDB = async (): Promise<void> => {
     throw error;
   }
 };
+
+export const checkDatabaseHealth = async (): Promise<boolean> => {
+  if (mongoose.connection.readyState !== 1) return false;
+
+  const db = mongoose.connection.db;
+  if (!db) return false;
+
+  try {
+    await db.admin().ping();
+    return true;
+  } catch (error) {
+    logger.warn({ err: error }, "MongoDB health check failed");
+    return false;
+  }
+};

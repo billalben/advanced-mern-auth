@@ -9,7 +9,8 @@ import { cookieParserMiddleware } from "./shared/middlewares/parsers/cookie";
 import { httpLogger } from "./shared/middlewares/logging/httpLogger";
 import { notFoundHandler } from "./shared/middlewares/errors/notFoundHandler";
 import { errorHandler } from "./shared/middlewares/errors/errorHandler";
-import { ok } from "./shared/http/response";
+import { checkDatabaseHealth } from "./config/database";
+import { fail, ok } from "./shared/http/response";
 import { env } from "./config/env";
 
 export const createApp = (): Express => {
@@ -26,6 +27,19 @@ export const createApp = (): Express => {
 
   app.get("/", (_req, res) => {
     ok(res, null, "welcome to the api");
+  });
+
+  app.get("/health", async (_req, res) => {
+    const dbHealthy = await checkDatabaseHealth();
+
+    if (!dbHealthy) {
+      fail(res, 503, "Service unavailable", {
+        data: { status: "error", db: "unavailable" },
+      });
+      return;
+    }
+
+    ok(res, { status: "ok", db: "connected" });
   });
 
   app.use("/api", apiLimiter, authRouter);

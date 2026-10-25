@@ -54,38 +54,47 @@ const RegisterPage = () => {
           <Input
             icon={User}
             type="text"
+            label="Full Name"
             placeholder="Full Name"
+            autoComplete="name"
             required
             value={name}
             onChange={(e: ChangeEvent<HTMLInputElement>) =>
               setName(e.target.value)
             }
             aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "register-error" : undefined}
           />
           <Input
             icon={Mail}
             type="email"
+            label="Email Address"
             placeholder="Email Address"
+            autoComplete="email"
             required
             value={email}
             onChange={(e: ChangeEvent<HTMLInputElement>) =>
               setEmail(e.target.value)
             }
             aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "register-error" : undefined}
           />
           <Input
             icon={Lock}
             type="password"
+            label="Password"
             placeholder="Password"
+            autoComplete="new-password"
             required
             value={password}
             onChange={(e: ChangeEvent<HTMLInputElement>) =>
               setPassword(e.target.value)
             }
             aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "register-error" : undefined}
           />
           {errorMessage && (
-            <div className="mt-2">
+            <div id="register-error" role="alert" className="mt-2">
               <p className="font-semibold text-red-500">{errorMessage}</p>
               {isEmailTaken && (
                 <p className="mt-1 text-sm text-gray-300">

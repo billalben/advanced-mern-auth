@@ -31,22 +31,22 @@ There are no tests in this app.
 ## API wiring
 
 The axios instance lives in [`src/lib/api/client.ts`](./src/lib/api/client.ts).
-The base URL is hardcoded by build mode:
-
-- **dev** — `http://localhost:5011/api/auth`
-- **prod** — `/api/auth`
-
-The port (`5011`) must match `PORT` in `apps/server/.env`. The CORS layer on
-the server is pinned to `CLIENT_URL` with `credentials: true`, which is
-required because the auth cookie is `httpOnly` and `sameSite: "strict"` — the
-axios client sets `withCredentials: true` to make that work.
+The base URL is `/api/auth` in every mode. In development, Vite proxies
+`/api` to `http://localhost:5011` (see
+[`vite.config.ts`](./vite.config.ts)); change that target if the server `PORT`
+changes. The server's CORS layer is pinned to `CLIENT_URL` with
+`credentials: true`, and the axios client sets `withCredentials: true` so the
+httpOnly auth cookie works through the proxy.
 
 > **Production:** the repo does not include a reverse proxy. If you deploy,
-> you must serve `/api/auth/*` from the server (or change the base URL).
+> you must serve `/api/*` from the server (or add a proxy in front of the
+> client).
 
 `authApi` (in `src/lib/api/auth.api.ts`) is the typed wrapper around each
 endpoint and is the only thing components should import. It also exports
-`toApiError` / `extractErrorMessage` for normalizing axios failures.
+`toApiError` / `extractErrorMessage` for normalizing axios failures. A response
+interceptor clears the auth cache on any `401`, so an expired session drops the
+user back to the guarded routes immediately.
 
 ## Auth state
 
@@ -54,7 +54,9 @@ Single source of truth: [`useCheckAuthQuery`](./src/features/auth/queries.ts).
 
 - React Query key: `queryKeys.auth.me` (i.e. `["auth", "me"]`).
 - `staleTime: 5 * 60 * 1000`.
-- On 401, `authApi.checkAuth` resolves to `null` instead of throwing.
+- On 401, `authApi.checkAuth` resolves to `null` instead of throwing; the axios
+  interceptor also clears the shared auth cache for any other request that
+  returns 401.
 
 [`useAuth`](./src/features/auth/useAuth.ts) derives:
 
@@ -129,6 +131,12 @@ src/
 
 The pinned TypeScript version (`~6.0.2`) is a prerelease. Your editor should
 match the workspace version — don't downgrade.
+
+## Accessibility
+
+`Input` renders a real (visually hidden) `<label>` wired to the field via
+`useId`, and pages connect inline errors with `aria-describedby`,
+`aria-invalid`, and `role="alert"`.
 
 ## Where to look
 

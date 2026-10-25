@@ -50,21 +50,27 @@ const LoginPage = () => {
           <Input
             icon={Mail}
             type="email"
+            label="Email Address"
             placeholder="Email Address"
+            autoComplete="email"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "login-error" : undefined}
           />
 
           <Input
             icon={Lock}
             type="password"
+            label="Password"
             placeholder="Password"
+            autoComplete="current-password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "login-error" : undefined}
           />
 
           <div className="flex items-center mb-6">
@@ -76,7 +82,13 @@ const LoginPage = () => {
             </Link>
           </div>
           {errorMessage && (
-            <p className="mb-2 font-semibold text-red-500">{errorMessage}</p>
+            <p
+              id="login-error"
+              role="alert"
+              className="mb-2 font-semibold text-red-500"
+            >
+              {errorMessage}
+            </p>
           )}
 
           <motion.button

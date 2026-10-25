@@ -4,6 +4,7 @@ import { queryKeys } from "../../lib/query/keys";
 import type {
   ForgotPasswordInput,
   LoginInput,
+  ResetPasswordInput,
   SignupInput,
 } from "./auth.types";
 
@@ -65,7 +66,6 @@ export const useForgotPasswordMutation = () => {
 
 export const useResetPasswordMutation = () => {
   return useMutation({
-    mutationFn: ({ token, password }: { token: string; password: string }) =>
-      authApi.resetPassword({ token, password }),
+    mutationFn: (data: ResetPasswordInput) => authApi.resetPassword(data),
   });
 };

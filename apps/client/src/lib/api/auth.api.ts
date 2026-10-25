@@ -102,7 +102,7 @@ export const authApi = {
   resetPassword: async ({
     token,
     password,
-  }: ResetPasswordInput & { token: string }): Promise<string> => {
+  }: ResetPasswordInput): Promise<string> => {
     const { data: body } = await api.post<ApiSuccess<null>>(
       `/reset-password/${token}`,
       { password },

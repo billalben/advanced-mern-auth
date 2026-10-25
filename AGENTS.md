@@ -40,8 +40,9 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 
 ## Client runtime wiring
 
-- API base URL is hardcoded in `apps/client/src/lib/api/client.ts`: dev → `http://localhost:5011/api/auth`, prod → `/api/auth`. The port (5011) must match `PORT` in the server env.
-- There is no reverse proxy in the repo. In production, you must serve `/api/auth/*` from the server (or change this file).
+- API base URL is `/api/auth` in `apps/client/src/lib/api/client.ts` for every mode. The Vite dev server proxies `/api` to `http://localhost:5011` (`apps/client/vite.config.ts`); change that target if the server `PORT` changes.
+- There is no production reverse proxy in the repo. In production, you must serve `/api/*` from the server (or add a proxy in front of the client).
+- An axios response interceptor clears the React Query auth cache (`queryKeys.auth.me`) on any `401`, so route guards immediately drop expired sessions.
 - All auth state goes through React Query: `useCheckAuthQuery` (key `["auth","me"]`, 5 min staleTime) is the single source of truth. `useAuth` in `features/auth/useAuth.ts` derives `isAuthenticated`/`isVerified` from it. Mutations in `features/auth/mutations.ts` write into that cache.
 - Route guard logic lives in `App.tsx`: `ProtectedRoute` requires `isAuthenticated && isVerified`; `RedirectAuthenticatedUser` bounces verified users away from auth pages; `AuthGate` shows a spinner while `useAuth().isLoading`.
 

@@ -45,7 +45,9 @@ const ForgotPasswordPage = () => {
             <Input
               icon={Mail}
               type="email"
+              label="Email Address"
               placeholder="Email Address"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required

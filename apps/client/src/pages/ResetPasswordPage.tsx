@@ -61,29 +61,41 @@ const ResetPasswordPage = () => {
           Reset Password
         </h2>
         {errorMessage && (
-          <p className="mb-4 text-sm text-red-500">{errorMessage}</p>
+          <p id="reset-error" role="alert" className="mb-4 text-sm text-red-500">
+            {errorMessage}
+          </p>
         )}
         {successMessage && (
-          <p className="mb-4 text-sm text-green-500">{successMessage}</p>
+          <p role="status" className="mb-4 text-sm text-green-500">
+            {successMessage}
+          </p>
         )}
 
         <form onSubmit={handleSubmit}>
           <Input
             icon={Lock}
             type="password"
+            label="New Password"
             placeholder="New Password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
+            aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "reset-error" : undefined}
           />
 
           <Input
             icon={Lock}
             type="password"
+            label="Confirm New Password"
             placeholder="Confirm New Password"
+            autoComplete="new-password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
+            aria-invalid={!!errorMessage}
+            aria-describedby={errorMessage ? "reset-error" : undefined}
           />
 
           <motion.button
