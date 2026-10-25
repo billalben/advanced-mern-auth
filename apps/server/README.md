@@ -45,8 +45,9 @@ any failure — there are no defaults for the security-sensitive keys.
 | `NODE_ENV` | no | `development` | `development` / `production` / `test` |
 | `PORT` | no | `5011` | Must match the client dev URL (see `apps/client/src/lib/api/client.ts`). |
 | `MONGODB_URI` | yes | — | e.g. `mongodb://127.0.0.1:27017` |
-| `JWT_SECRET` | yes | — | At least 16 characters. |
+| `JWT_SECRET` | yes | — | At least 32 characters. Also keys the token hashing HMAC. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
+| `TRUST_PROXY` | no | `1` | Express `trust proxy` setting (`1`, `false`, `true`, `loopback`, or an IP/CIDR). |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
 | `RESEND_API_KEY` | yes | — | Required while `EMAIL_PROVIDER=resend`. |
 | `EMAIL_FROM_EMAIL` | yes | — | Must be a verified Resend sender. |
@@ -94,12 +95,13 @@ directly. `resetPassword` is the only route that needs both `params` and
 
 Implemented in `auth.services.ts`:
 
-- **Signup** → bcrypt hash → create user with a 6-digit `verificationToken` (1h TTL) → fire-and-forget verification email.
-- **Verify email** → look up by code → mark `isVerified`, clear the token → fire-and-forget welcome email.
-- **Login** → bcrypt compare → sign JWT (`expiresIn: 1d`) → set `token` httpOnly cookie → update `lastLogin`.
+- **Signup** → bcrypt hash → create user with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
+- **Verify email** → look up by hashed code → mark `isVerified`, clear the token, issue the auth cookie → fire-and-forget welcome email.
+- **Resend verification** → generic response; issues a fresh code only for an existing, unverified account.
+- **Login** → bcrypt compare → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`) → set `token` httpOnly cookie → update `lastLogin`.
 - **Logout** → `clearCookie("token")`.
-- **Forgot password** → generate single-use `resetPasswordToken` (30min TTL) → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
-- **Reset password** → look up by token → bcrypt hash new password → clear token → fire-and-forget success email.
+- **Forgot password** → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
+- **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
 
 The User schema is in `modules/auth/models/user.model.ts`. Public user shape
@@ -108,9 +110,9 @@ mongoose document directly.
 
 ### JWT / cookies
 
-- JWT is signed with `JWT_SECRET` and the payload `{ userId }`.
+- JWT is signed with `JWT_SECRET` and the payload `{ userId, ver }`.
 - Delivered as the `token` httpOnly cookie, `sameSite: "strict"`, `secure` only when `NODE_ENV === "production"`, 1-day max age.
-- `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support.
+- `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support. It also loads the user and rejects the token when `ver` does not match `User.tokenVersion`; password resets increment that version, so previously issued JWTs stop working immediately.
 
 ### Email
 
@@ -129,7 +131,10 @@ delivery succeeding.
 - CORS pinned to `CLIENT_URL` with `credentials: true` (required for the cookie).
 - `mongo-sanitize` strips `$`-prefixed keys from `req.body` / `req.params` / `req.query`.
 - `apiLimiter` (`express-rate-limit`): 100 requests / 15 minutes on `/api`.
+- `authLimiter`: 10 requests / 15 minutes on `login`, `verify-email`, `resend-verification`, and `forgot-password`.
 - JWT in an httpOnly cookie only.
+- Reset and verification tokens are stored as HMAC-SHA256 hashes, never plaintext.
+- **CSRF / same-site deployment:** state-changing requests are protected by the `sameSite: "strict"` auth cookie, which means the client and API must be deployed on the same site. If they ever live on different sites, do not relax the cookie alone — add a double-submit CSRF token (a non-httpOnly cookie plus a matching `x-csrf-token` header validated on state-changing routes).
 
 ## Where to look
 

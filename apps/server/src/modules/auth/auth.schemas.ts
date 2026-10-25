@@ -30,7 +30,13 @@ export const loginSchema = z.object({
 
 export const verifyEmailSchema = z.object({
   body: z.object({
-    code: z.string().length(6, "Verification code must be 6 digits"),
+    code: z.string().regex(/^\d{6}$/, "Verification code must be 6 digits"),
+  }),
+});
+
+export const resendVerificationSchema = z.object({
+  body: z.object({
+    email: emailSchema,
   }),
 });
 
@@ -52,5 +58,8 @@ export const resetPasswordSchema = z.object({
 export type SignupInput = z.infer<typeof signupSchema>["body"];
 export type LoginInput = z.infer<typeof loginSchema>["body"];
 export type VerifyEmailInput = z.infer<typeof verifyEmailSchema>["body"];
+export type ResendVerificationInput = z.infer<
+  typeof resendVerificationSchema
+>["body"];
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>["body"];
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;

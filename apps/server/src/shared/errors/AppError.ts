@@ -22,6 +22,10 @@ export class AppError extends Error {
     return new AppError(401, message, code);
   }
 
+  static forbidden(message = "Forbidden", code?: string): AppError {
+    return new AppError(403, message, code);
+  }
+
   static notFound(message = "Not found", code?: string): AppError {
     return new AppError(404, message, code);
   }

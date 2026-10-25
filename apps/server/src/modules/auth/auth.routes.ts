@@ -6,6 +6,7 @@ import { authLimiter } from "../../shared/middlewares/security/rateLimiter";
 import {
   forgotPasswordSchema,
   loginSchema,
+  resendVerificationSchema,
   resetPasswordSchema,
   signupSchema,
   verifyEmailSchema,
@@ -29,6 +30,13 @@ authRouter.post(
   authLimiter,
   validateAll(verifyEmailSchema),
   ctrl.verifyEmail,
+);
+
+authRouter.post(
+  "/resend-verification",
+  authLimiter,
+  validateAll(resendVerificationSchema),
+  ctrl.resendVerification,
 );
 
 authRouter.post(

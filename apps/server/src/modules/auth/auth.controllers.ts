@@ -3,6 +3,7 @@ import * as service from "./auth.services";
 import type {
   ForgotPasswordInput,
   LoginInput,
+  ResendVerificationInput,
   ResetPasswordInput,
   SignupInput,
   VerifyEmailInput,
@@ -29,6 +30,19 @@ export const login = async (req: Request, res: Response): Promise<void> => {
   const { body } = getValidated<{ body: LoginInput }>(req);
   const { user } = await service.login(res, body);
   ok(res, user, "Logged in successfully");
+};
+
+export const resendVerification = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { body } = getValidated<{ body: ResendVerificationInput }>(req);
+  await service.resendVerification(body.email);
+  ok(
+    res,
+    null,
+    "If an account with that email is unverified, a new code has been sent",
+  );
 };
 
 export const logout = (_req: Request, res: Response): void => {

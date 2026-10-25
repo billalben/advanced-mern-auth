@@ -2,13 +2,15 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { motion } from "framer-motion";
 import { Mail, Lock, Loader } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import toast from "react-hot-toast";
 import Input from "../components/Input";
-import { extractErrorMessage } from "../lib/api/auth.api";
+import { extractErrorMessage, toApiError } from "../lib/api/auth.api";
 import { useLoginMutation } from "../features/auth/mutations";
 
 const LoginPage = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const prefilledEmail =
     (location.state as { email?: string } | null)?.email ?? "";
   const [email, setEmail] = useState(prefilledEmail);
@@ -20,7 +22,16 @@ const LoginPage = () => {
 
   const handleLogin = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    await login({ email, password });
+
+    try {
+      await login({ email, password });
+    } catch (err) {
+      const apiError = toApiError(err);
+      if (apiError.code === "EMAIL_NOT_VERIFIED") {
+        toast.error(apiError.message);
+        navigate("/verify-email", { state: { email } });
+      }
+    }
   };
 
   return (

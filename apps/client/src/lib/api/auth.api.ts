@@ -71,6 +71,14 @@ export const authApi = {
     return body.data;
   },
 
+  resendVerification: async (email: string): Promise<string> => {
+    const { data: body } = await api.post<ApiSuccess<null>>(
+      "/resend-verification",
+      { email },
+    );
+    return body.message ?? "";
+  },
+
   checkAuth: async (): Promise<User | null> => {
     try {
       const { data: body } = await api.get<ApiSuccess<User>>("/check-auth");

@@ -33,10 +33,10 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 ## Server runtime requirements
 
 - `apps/server/.env` is required; see `apps/server/.env.example`. `src/config/env.ts` validates with zod and `process.exit(1)` on any failure. No defaults for the security-sensitive keys.
-- Required: `MONGODB_URI`, `JWT_SECRET` (min 16 chars), `CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`. `EMAIL_PROVIDER` is zod-restricted to `"resend"`.
+- Required: `MONGODB_URI`, `JWT_SECRET` (min 32 chars), `CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`. `EMAIL_PROVIDER` is zod-restricted to `"resend"`.
 - MongoDB must be reachable at the URI. Mongoose connects with `dbName: "authDB"`. No docker-compose or local-db script is provided — start your own mongod.
 - Email is sent fire-and-forget (`void sendXxxEmail(...).catch(logger.error)` in `auth.services.ts`). Failures are logged, not thrown. Don't `await` them in tests.
-- JWT is delivered via the `token` httpOnly cookie (`sameSite: "strict"`, `secure` only in production). `requireAuth` reads `req.cookies.token`, not the `Authorization` header.
+- JWT is delivered via the `token` httpOnly cookie (`sameSite: "strict"`, `secure` only in production). `requireAuth` reads `req.cookies.token`, not the `Authorization` header, and rejects a token whose `ver` claim does not match `User.tokenVersion` (bumped on password reset).
 
 ## Client runtime wiring
 
@@ -54,8 +54,8 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 - Validation pattern on the server: routes use `validateAll(schema)` (validates `body`+`params`+`query` together) and `getValidated<T>(req)` in controllers. `resetPassword` is the only route that needs both `params` and `body` — its schema reflects that.
 - Response shape: `{ success: true|false, message?, data? }` via `shared/http/response.ts`. Errors go through `AppError` (`shared/errors/AppError.ts`) and the global `errorHandler`.
 - Email is provider-abstracted in `modules/auth/email/`. Add new providers by extending `EmailProvider` and switching on `env.EMAIL_PROVIDER` in `provider.ts`. The zod enum currently only allows `resend` — extend it too.
-- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.services.ts` — use that, don't return the mongoose doc directly.
-- Routes are mounted at `/api` in `src/app.ts`. The auth router adds `/auth`, so the public surface is `/api/auth/{signup,login,logout,verify-email,forgot-password,reset-password/:token,check-auth}`.
+- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.services.ts` — use that, don't return the mongoose doc directly. Reset/verification tokens are stored only as HMAC-SHA256 hashes; unverified users cannot log in (`EMAIL_NOT_VERIFIED`).
+- Routes are mounted at `/api` in `src/app.ts`. The auth router adds `/auth`, so the public surface is `/api/auth/{signup,login,logout,verify-email,resend-verification,forgot-password,reset-password/:token,check-auth}`.
 - Both apps have their own `.env`/`.env.example`. `apps/server/.env` is gitignored; `apps/client/.env` is currently empty and unused.
 
 ## Common pitfalls

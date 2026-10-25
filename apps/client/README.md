@@ -69,6 +69,7 @@ write into the same cache:
 - `useLoginMutation` / `useVerifyEmailMutation` → `setQueryData(["auth","me"], user)`
 - `useLogoutMutation` → `setQueryData(["auth","me"], null)`
 - `useSignupMutation` → `invalidateQueries(["auth"])`
+- `useResendVerificationMutation` → no cache write (generic server response)
 
 React Query Devtools mount only when `import.meta.env.DEV` (see
 [`src/providers/QueryProvider.tsx`](./src/providers/QueryProvider.tsx)).

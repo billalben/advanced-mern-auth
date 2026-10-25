@@ -32,7 +32,7 @@ const RegisterPage = () => {
     try {
       await register({ email, password, name });
       toast.success("Account created successfully. Please verify your email.");
-      navigate("/verify-email");
+      navigate("/verify-email", { state: { email } });
     } catch {
       toast.error("Error signing up");
     }

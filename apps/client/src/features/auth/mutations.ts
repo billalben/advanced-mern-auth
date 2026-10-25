@@ -40,6 +40,12 @@ export const useVerifyEmailMutation = () => {
   });
 };
 
+export const useResendVerificationMutation = () => {
+  return useMutation({
+    mutationFn: (email: string) => authApi.resendVerification(email),
+  });
+};
+
 export const useLogoutMutation = () => {
   const queryClient = useQueryClient();
 

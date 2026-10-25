@@ -26,10 +26,11 @@ const userSchema = new Schema(
       type: Boolean,
       default: false,
     },
-    resetPasswordToken: { type: String },
+    resetPasswordTokenHash: { type: String, select: false },
     resetPasswordExpiresAt: { type: Date },
-    verificationToken: { type: String },
+    verificationTokenHash: { type: String, select: false },
     verificationTokenExpiresAt: { type: Date },
+    tokenVersion: { type: Number, default: 0 },
   },
   {
     timestamps: true,

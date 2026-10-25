@@ -5,6 +5,7 @@ import type { Response } from "express";
 import { env } from "../../config/env";
 import { logger } from "../../config/logger";
 import { AppError } from "../../shared/errors/AppError";
+import { hashToken } from "../../shared/crypto/hashToken";
 import { User, type UserDoc } from "./models/user.model";
 import {
   sendPasswordResetEmail,
@@ -19,10 +20,25 @@ const TOKEN_EXPIRATION = "1d";
 const COOKIE_EXPIRATION_MS = 86_400_000; // 1 day
 const VERIFICATION_TOKEN_TTL_MS = 3_600_000; // 1 hour
 const RESET_TOKEN_TTL_MS = 1_800_000; // 30 minutes
-const BCRYPT_ROUNDS = 10;
+const BCRYPT_ROUNDS = 12;
 
-const signAuthToken = (userId: string): string => {
-  return jwt.sign({ userId }, env.JWT_SECRET, {
+interface VerificationCode {
+  code: string;
+  hash: string;
+  expiresAt: Date;
+}
+
+const createVerificationCode = (): VerificationCode => {
+  const code = randomInt(100_000, 1_000_000).toString();
+  return {
+    code,
+    hash: hashToken(code),
+    expiresAt: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS),
+  };
+};
+
+const signAuthToken = (userId: string, tokenVersion: number): string => {
+  return jwt.sign({ userId, ver: tokenVersion }, env.JWT_SECRET, {
     expiresIn: TOKEN_EXPIRATION,
   });
 };
@@ -65,19 +81,17 @@ export const signup = async (
   }
 
   const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  const verificationToken = randomInt(100_000, 1_000_000).toString();
+  const verification = createVerificationCode();
 
   const user = await User.create({
     name,
     email,
     password: hashedPassword,
-    verificationToken,
-    verificationTokenExpiresAt: new Date(
-      Date.now() + VERIFICATION_TOKEN_TTL_MS,
-    ),
+    verificationTokenHash: verification.hash,
+    verificationTokenExpiresAt: verification.expiresAt,
   });
 
-  void sendVerificationEmail(user.email, verificationToken).catch((error) => {
+  void sendVerificationEmail(user.email, verification.code).catch((error) => {
     logger.error(
       { err: error, email: user.email, userId: user._id },
       "Background verification email failed",
@@ -92,7 +106,7 @@ export const verifyEmail = async (
   code: string,
 ): Promise<{ user: PublicUser }> => {
   const user = await User.findOne({
-    verificationToken: code,
+    verificationTokenHash: hashToken(code),
     verificationTokenExpiresAt: { $gt: new Date() },
   });
 
@@ -101,12 +115,15 @@ export const verifyEmail = async (
   }
 
   user.isVerified = true;
-  user.verificationToken = undefined as unknown as string;
+  user.verificationTokenHash = null as unknown as string;
   user.verificationTokenExpiresAt = undefined as unknown as Date;
   user.lastLogin = new Date();
   await user.save();
 
-  setAuthCookie(res, signAuthToken(user._id.toString()));
+  setAuthCookie(
+    res,
+    signAuthToken(user._id.toString(), user.tokenVersion ?? 0),
+  );
 
   void sendWelcomeEmail(user.email, user.name).catch((error) => {
     logger.error(
@@ -116,6 +133,23 @@ export const verifyEmail = async (
   });
 
   return { user: toPublicUser(user) };
+};
+
+export const resendVerification = async (email: string): Promise<void> => {
+  const user = await User.findOne({ email });
+  if (!user || user.isVerified) return;
+
+  const verification = createVerificationCode();
+  user.verificationTokenHash = verification.hash;
+  user.verificationTokenExpiresAt = verification.expiresAt;
+  await user.save();
+
+  void sendVerificationEmail(user.email, verification.code).catch((error) => {
+    logger.error(
+      { err: error, email: user.email, userId: user._id },
+      "Background verification email failed",
+    );
+  });
 };
 
 export const login = async (
@@ -130,7 +164,14 @@ export const login = async (
   const ok = await bcrypt.compare(password, user.password);
   if (!ok) throw AppError.badRequest("Invalid credentials");
 
-  const token = signAuthToken(user._id.toString());
+  if (!user.isVerified) {
+    throw AppError.forbidden(
+      "Please verify your email before logging in",
+      "EMAIL_NOT_VERIFIED",
+    );
+  }
+
+  const token = signAuthToken(user._id.toString(), user.tokenVersion ?? 0);
   setAuthCookie(res, token);
 
   user.lastLogin = new Date();
@@ -147,10 +188,10 @@ export const forgotPassword = async (email: string): Promise<void> => {
   const user = await User.findOne({ email });
   if (!user) return;
 
-  const resetToken = randomBytes(10).toString("hex");
+  const resetToken = randomBytes(32).toString("base64url");
   const resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
 
-  user.resetPasswordToken = resetToken;
+  user.resetPasswordTokenHash = hashToken(resetToken);
   user.resetPasswordExpiresAt = resetTokenExpiresAt;
   await user.save();
 
@@ -168,7 +209,7 @@ export const resetPassword = async (
   password: string,
 ): Promise<void> => {
   const user = await User.findOne({
-    resetPasswordToken: token,
+    resetPasswordTokenHash: hashToken(token),
     resetPasswordExpiresAt: { $gt: new Date() },
   });
 
@@ -176,7 +217,8 @@ export const resetPassword = async (
 
   const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
   user.password = hashedPassword;
-  user.resetPasswordToken = undefined as unknown as string;
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.resetPasswordTokenHash = null as unknown as string;
   user.resetPasswordExpiresAt = undefined as unknown as Date;
   await user.save();
 

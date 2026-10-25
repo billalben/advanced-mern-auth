@@ -14,11 +14,5 @@
     "typecheck:server": "pnpm --filter server typecheck",
     "dev:client": "pnpm --filter client dev",
     "build:client": "pnpm --filter client build"
-  },
-  "pnpm": {
-    "overrides": {
-      "@types/react": "^18.3.31",
-      "@types/react-dom": "^18.3.7"
-    }
   }
 }

@@ -1,12 +1,19 @@
 import { useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { extractErrorMessage } from "../lib/api/auth.api";
-import { useVerifyEmailMutation } from "../features/auth/mutations";
+import {
+  useResendVerificationMutation,
+  useVerifyEmailMutation,
+} from "../features/auth/mutations";
 import toast from "react-hot-toast";
 
 const VerifyEmailPage = () => {
+  const location = useLocation();
+  const initialEmail =
+    (location.state as { email?: string } | null)?.email ?? "";
+  const [email, setEmail] = useState(initialEmail);
   const [code, setCode] = useState(Array(6).fill(""));
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const navigate = useNavigate();
@@ -16,30 +23,34 @@ const VerifyEmailPage = () => {
     isPending,
     error,
   } = useVerifyEmailMutation();
+  const { mutateAsync: resendVerification, isPending: isResending } =
+    useResendVerificationMutation();
 
   const errorMessage = error ? extractErrorMessage(error) : null;
 
   const handlePastedContent = (pastedValue: string) => {
-    const newCode = Array.from({ length: 6 }, (_, i) => pastedValue[i] || "");
+    const digits = pastedValue.replace(/\D/g, "");
+    const newCode = Array.from({ length: 6 }, (_, i) => digits[i] || "");
     setCode(newCode);
     const focusIndex = newCode.findIndex((digit) => digit === "");
     inputRefs.current[focusIndex !== -1 ? focusIndex : 5]?.focus();
   };
 
   const handleChange = (index: number, value: string) => {
+    const digit = value.replace(/\D/g, "");
     const newCode = [...code];
 
     // Handle pasted content
-    if (value.length > 1) {
-      handlePastedContent(value);
+    if (digit.length > 1) {
+      handlePastedContent(digit);
       return;
     }
 
-    newCode[index] = value;
+    newCode[index] = digit;
     setCode(newCode);
 
     // Move focus to the next input field if value is entered
-    if (value && index < 5) inputRefs.current[index + 1]?.focus();
+    if (digit && index < 5) inputRefs.current[index + 1]?.focus();
   };
 
   const handleKeyDown = (
@@ -65,6 +76,20 @@ const VerifyEmailPage = () => {
       });
   };
 
+  const handleResend = async () => {
+    if (!email.trim()) {
+      toast.error("Enter your email address first.");
+      return;
+    }
+
+    try {
+      const message = await resendVerification(email.trim());
+      toast.success(message || "Verification code sent");
+    } catch (err) {
+      toast.error(extractErrorMessage(err));
+    }
+  };
+
   return (
     <div className="w-full max-w-md overflow-hidden bg-gray-800 bg-opacity-50 shadow-xl rounded-2xl backdrop-blur-xl backdrop-filter">
       <motion.div
@@ -77,8 +102,29 @@ const VerifyEmailPage = () => {
           Verify Your Email
         </h2>
         <p className="mb-6 text-center text-gray-300">
-          Enter the 6-digit code sent to your email address.
+          Enter the 6-digit code sent to{" "}
+          <span className="font-semibold text-white">
+            {initialEmail || "your email address"}
+          </span>
+          .
         </p>
+
+        {!initialEmail && (
+          <label className="block mb-4 text-left">
+            <span className="block mb-1 text-sm text-gray-300">
+              Email address
+            </span>
+            <input
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="you@example.com"
+              autoComplete="email"
+              aria-label="Email address"
+              className="w-full px-3 py-2 text-white placeholder-gray-400 bg-gray-700 border-2 border-gray-600 rounded-lg focus:border-green-500 focus:outline-none"
+            />
+          </label>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="flex justify-between">
@@ -89,8 +135,10 @@ const VerifyEmailPage = () => {
                   inputRefs.current[index] = el;
                 }}
                 type="text"
+                inputMode="numeric"
                 maxLength={6}
                 value={digit}
+                aria-label={`Digit ${index + 1}`}
                 onChange={(event) => handleChange(index, event.target.value)}
                 onKeyDown={(event) => handleKeyDown(index, event)}
                 className="w-12 h-12 text-2xl font-bold text-center text-white bg-gray-700 border-2 border-gray-600 rounded-lg focus:border-green-500 focus:outline-none"
@@ -110,6 +158,17 @@ const VerifyEmailPage = () => {
             {isPending ? "Verifying..." : "Verify Email"}
           </motion.button>
         </form>
+
+        <div className="mt-4 text-center">
+          <button
+            type="button"
+            onClick={handleResend}
+            disabled={isResending}
+            className="text-sm text-green-400 hover:underline disabled:opacity-50"
+          >
+            {isResending ? "Sending..." : "Resend code"}
+          </button>
+        </div>
       </motion.div>
     </div>
   );

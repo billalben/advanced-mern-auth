@@ -20,15 +20,15 @@ client talks to the server exclusively over `/api/auth/*`.
 ## Features
 
 - Signup with email + password (zod-validated; password must contain a letter, digit, and special character).
-- 6-digit email verification code (1-hour TTL), delivered via Resend.
+- 6-digit email verification code (1-hour TTL), delivered via Resend, with a rate-limited resend endpoint.
 - Welcome email after successful verification.
-- Login with bcrypt-hashed credentials.
+- Login with bcrypt-hashed credentials; unverified accounts are sent to the verification page instead of receiving a session.
 - Forgot-password flow with a single-use reset token (30-minute TTL).
 - Reset-password confirmation email.
 - Persistent session via httpOnly JWT cookie (`sameSite: "strict"`, `secure` in production only).
 - Logout.
 - `checkAuth` endpoint + React Query cache as the single source of truth on the client.
-- Server hardening: Helmet, CORS pinned to `CLIENT_URL` with credentials, mongo-sanitize, JSON parsing, cookie parsing, request logging, and rate limiting (100 req / 15 min on `/api`).
+- Server hardening: Helmet, CORS pinned to `CLIENT_URL` with credentials, mongo-sanitize, JSON parsing, cookie parsing, request logging, and rate limiting (100 req / 15 min on `/api`, 10 req / 15 min on sensitive auth routes).
 
 ## Architecture
 
