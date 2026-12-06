@@ -3,6 +3,7 @@ import { lazy, Suspense } from "react";
 import type * as React from "react";
 import { Toaster } from "react-hot-toast";
 import FloatingShapes from "./components/FloatingShapes";
+import BackendStatusBanner from "./components/BackendStatusBanner";
 import { useAuth } from "./features/auth/useAuth";
 
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -117,6 +118,7 @@ const App = () => {
           </Routes>
         </AuthGate>
       </Suspense>
+      <BackendStatusBanner />
       <Toaster />
     </div>
   );

@@ -19,8 +19,8 @@ client talks to the server exclusively over `/api/auth/*`.
 
 ## Features
 
-- Signup with email + password (zod-validated; password must contain a letter, digit, and special character).
-- 6-digit email verification code (1-hour TTL), delivered via Resend, with a rate-limited resend endpoint.
+- Signup with email + password (zod-validated; password must be 8–72 bytes and contain a letter, digit, and special character).
+- 6-digit email verification code (1-hour TTL), tied to the account email and locked after 5 wrong attempts, delivered via Resend, with a rate-limited resend endpoint.
 - Welcome email after successful verification.
 - Login with bcrypt-hashed credentials; unverified accounts are sent to the verification page instead of receiving a session.
 - Forgot-password flow with a single-use reset token (30-minute TTL).
@@ -47,7 +47,7 @@ README for details.
 - **Node.js** `>=20` (pinned via `engines` in the root `package.json`).
 - **pnpm** `9.15.0` — install with `npm i -g pnpm@9.15.0` or `corepack enable && corepack prepare pnpm@9.15.0 --activate`.
 - **MongoDB** reachable at the URI you put in `apps/server/.env` (default `mongodb://127.0.0.1:27017`). The server connects with `dbName: "authDB"`. No `docker-compose` is shipped — run your own `mongod`.
-- **Resend** account + API key + a verified sender (set `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`).
+- **Resend** account + API key + a verified sender (set `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`). Optional: without them the app runs with email disabled, and in development the codes and reset links are printed in the server log.
 
 ## Quickstart
 

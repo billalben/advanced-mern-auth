@@ -1,4 +1,3 @@
-import { env } from "../../../config/env";
 import { emailProvider } from "./provider";
 import {
   PASSWORD_RESET_REQUEST_TEMPLATE,
@@ -6,12 +5,6 @@ import {
   VERIFICATION_EMAIL_TEMPLATE,
   WELCOME_EMAIL_TEMPLATE,
 } from "./templates";
-import type { EmailAddress } from "./types";
-
-const sender: EmailAddress = {
-  email: env.EMAIL_FROM_EMAIL,
-  name: env.EMAIL_FROM_NAME,
-};
 
 const requireField = (
   field: string,
@@ -36,7 +29,6 @@ export const sendVerificationEmail = async (
   );
 
   await emailProvider.send({
-    from: sender,
     to: [{ email: recipient }],
     subject: "Verify your email",
     html: VERIFICATION_EMAIL_TEMPLATE(token),
@@ -51,7 +43,6 @@ export const sendWelcomeEmail = async (
   const recipientName = requireField("Name", name, "welcome email");
 
   await emailProvider.send({
-    from: sender,
     to: [{ email: recipient }],
     subject: "Welcome to the app",
     html: WELCOME_EMAIL_TEMPLATE(recipientName),
@@ -66,7 +57,6 @@ export const sendPasswordResetEmail = async (
   const url = requireField("Reset URL", resetURL, "password reset email");
 
   await emailProvider.send({
-    from: sender,
     to: [{ email: recipient }],
     subject: "Reset your password",
     html: PASSWORD_RESET_REQUEST_TEMPLATE(url),
@@ -81,7 +71,6 @@ export const sendResetSuccessEmail = async (email: string): Promise<void> => {
   );
 
   await emailProvider.send({
-    from: sender,
     to: [{ email: recipient }],
     subject: "Password Reset Successful",
     html: PASSWORD_RESET_SUCCESS_TEMPLATE(),

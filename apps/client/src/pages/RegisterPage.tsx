@@ -7,6 +7,7 @@ import { Link, useNavigate } from "react-router-dom";
 import PasswordStrengthMeter from "../components/PasswordStrengthMeter";
 import { toApiError } from "../lib/api/auth.api";
 import { useSignupMutation } from "../features/auth/mutations";
+import { useBackendStatus } from "../features/health/useBackendStatus";
 import toast from "react-hot-toast";
 
 const RegisterPage = () => {
@@ -16,6 +17,7 @@ const RegisterPage = () => {
   const navigate = useNavigate();
 
   const { mutateAsync: register, isPending, error } = useSignupMutation();
+  const { isDown: isBackendDown } = useBackendStatus();
 
   const apiError = error ? toApiError(error) : null;
   const errorMessage = apiError?.message ?? null;
@@ -114,11 +116,12 @@ const RegisterPage = () => {
           <PasswordStrengthMeter password={password} />
 
           <motion.button
-            className="w-full px-4 py-3 mt-5 font-bold text-white transition duration-200 rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900"
+            className="w-full px-4 py-3 mt-5 font-bold text-white transition duration-200 rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
             type="submit"
-            disabled={isPending}
+            disabled={isPending || isBackendDown}
+            title={isBackendDown ? "Server unavailable" : undefined}
             aria-busy={isPending}
           >
             {isPending ? (

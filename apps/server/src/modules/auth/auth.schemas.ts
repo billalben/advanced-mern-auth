@@ -2,7 +2,11 @@ import { z } from "zod";
 
 const passwordSchema = z
   .string()
-  .min(6, "Password must be at least 6 characters")
+  .min(8, "Password must be at least 8 characters")
+  // bcrypt ignores everything past 72 bytes, so reject longer passwords.
+  .refine((value) => Buffer.byteLength(value, "utf8") <= 72, {
+    message: "Password must be at most 72 bytes",
+  })
   .regex(/[A-Za-z]/, "Password must contain a letter")
   .regex(/[0-9]/, "Password must contain a number")
   .regex(/[^A-Za-z0-9]/, "Password must contain a special character");
@@ -30,6 +34,7 @@ export const loginSchema = z.object({
 
 export const verifyEmailSchema = z.object({
   body: z.object({
+    email: emailSchema,
     code: z.string().regex(/^\d{6}$/, "Verification code must be 6 digits"),
   }),
 });

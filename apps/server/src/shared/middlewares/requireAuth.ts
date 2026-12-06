@@ -1,13 +1,10 @@
-import jwt from "jsonwebtoken";
 import type { Request, Response, NextFunction } from "express";
 import { AppError } from "../errors/AppError";
-import { env } from "../../config/env";
+import {
+  verifyAuthToken,
+  type AuthTokenPayload,
+} from "../../modules/auth/auth.tokens";
 import { User } from "../../modules/auth/models/user.model";
-
-interface JwtPayload {
-  userId: string;
-  ver?: number;
-}
 
 export const requireAuth = async (
   req: Request,
@@ -20,10 +17,10 @@ export const requireAuth = async (
     throw AppError.unauthorized("Unauthorized - no token provided");
   }
 
-  let decoded: JwtPayload;
+  let decoded: AuthTokenPayload;
 
   try {
-    decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+    decoded = verifyAuthToken(token);
   } catch {
     throw AppError.unauthorized("Unauthorized - invalid token");
   }

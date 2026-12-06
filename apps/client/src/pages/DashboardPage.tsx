@@ -2,10 +2,12 @@ import { motion } from "framer-motion";
 import formatDate from "../utils/date";
 import { useAuth } from "../features/auth/useAuth";
 import { useLogoutMutation } from "../features/auth/mutations";
+import { useBackendStatus } from "../features/health/useBackendStatus";
 
 const DashboardPage = () => {
   const { user } = useAuth();
   const { mutate: logout, isPending: isLoggingOut } = useLogoutMutation();
+  const { isDown: isBackendDown } = useBackendStatus();
 
   return (
     <motion.div
@@ -52,7 +54,8 @@ const DashboardPage = () => {
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => logout()}
-          disabled={isLoggingOut}
+          disabled={isLoggingOut || isBackendDown}
+          title={isBackendDown ? "Server unavailable" : undefined}
           className="w-full px-4 py-3 font-bold text-white rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50"
         >
           {isLoggingOut ? "Logging out..." : "Logout"}

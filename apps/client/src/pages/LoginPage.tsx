@@ -7,6 +7,7 @@ import toast from "react-hot-toast";
 import Input from "../components/Input";
 import { extractErrorMessage, toApiError } from "../lib/api/auth.api";
 import { useLoginMutation } from "../features/auth/mutations";
+import { useBackendStatus } from "../features/health/useBackendStatus";
 
 const LoginPage = () => {
   const location = useLocation();
@@ -17,6 +18,7 @@ const LoginPage = () => {
   const [password, setPassword] = useState("");
 
   const { mutateAsync: login, isPending, error } = useLoginMutation();
+  const { isDown: isBackendDown } = useBackendStatus();
 
   const errorMessage = error ? extractErrorMessage(error) : null;
 
@@ -94,9 +96,10 @@ const LoginPage = () => {
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            className="w-full px-4 py-3 font-bold text-white transition duration-200 rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900"
+            className="w-full px-4 py-3 font-bold text-white transition duration-200 rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
             type="submit"
-            disabled={isPending}
+            disabled={isPending || isBackendDown}
+            title={isBackendDown ? "Server unavailable" : undefined}
           >
             {isPending ? (
               <Loader className="w-6 h-6 mx-auto animate-spin" />

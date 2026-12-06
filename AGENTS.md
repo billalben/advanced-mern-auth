@@ -9,7 +9,7 @@ pnpm workspace. Two apps under `apps/`, nothing else.
 - `apps/client` — React 19 + Vite 8 + TS 6 (prerelease) + Tailwind 4 + TanStack Query + react-router-dom v7 + axios. Lint via oxlint.
 - `apps/server` — Express 5 + Mongoose 8 + tsup (ESM, node22) + zod + pino + Resend. Dev via `tsx watch`.
 
-No tests, no formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scripts. Don't waste time looking for them.
+No formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scripts. Server tests live in `apps/server/tests/` and run with Vitest.
 
 ## Commands (run from repo root)
 
@@ -18,7 +18,12 @@ No tests, no formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scr
 pnpm dev:server          # tsx watch src/server.ts (port 5011 by default)
 pnpm build:server        # tsup -> apps/server/dist
 pnpm start:server        # NODE_ENV=production node dist/server.js
-pnpm typecheck:server    # tsc --noEmit (the only typecheck script)
+pnpm typecheck:server    # tsc --noEmit (covers src + tests)
+
+# server tests
+pnpm --filter server test            # vitest run
+pnpm --filter server test:watch      # vitest watch
+pnpm --filter server test:coverage   # coverage report (no gate)
 
 # client
 pnpm dev:client          # vite (http://localhost:5173)
@@ -30,12 +35,20 @@ pnpm --filter client lint
 
 Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't use npm/yarn — `.npmrc` sets pnpm-only behavior (`auto-install-peers`, public-hoist for `@types/react*`).
 
+## Testing
+
+- Runner: Vitest (`apps/server/vitest.config.ts`). Tests live in `apps/server/tests/{unit,integration,helpers}` — keep them out of `src/`.
+- `unit/` is DB-free. `integration/` uses a real ephemeral MongoDB (`mongodb-memory-server`) and fakes only the email provider and, in HTTP tests, the rate limiter.
+- Test behavior, not implementation: assert return values, DB state, HTTP responses, and cookies. Don't assert Mongoose query arguments, exact JWTs/hashes/timestamps, or snapshot HTML.
+- `MONGOMS_VERSION=8.2.6` is pinned in `tests/setup.ts` to reuse the cached binary. The first run may download it.
+- Coverage is reported via `test:coverage` but not gated.
+
 ## Server runtime requirements
 
 - `apps/server/.env` is required; see `apps/server/.env.example`. `src/config/env.ts` validates with zod and `process.exit(1)` on any failure. No defaults for the security-sensitive keys.
-- Required: `MONGODB_URI`, `JWT_SECRET` (min 32 chars), `CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`. `EMAIL_PROVIDER` is zod-restricted to `"resend"`.
-- MongoDB must be reachable at the URI. Mongoose connects with `dbName: "authDB"`. No docker-compose or local-db script is provided — start your own mongod.
-- Email is sent fire-and-forget (`void sendXxxEmail(...).catch(logger.error)` in `auth.services.ts`). Failures are logged, not thrown. Don't `await` them in tests.
+- Required: `MONGODB_URI`, `JWT_SECRET` (min 32 chars), `CLIENT_URL`. Optional: `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME` (blank counts as missing; a malformed `EMAIL_FROM_EMAIL` still fails). `EMAIL_PROVIDER` is zod-restricted to `"resend"`.
+- The server starts even if MongoDB is unreachable: `connectWithRetry` (`config/database.ts`) retries a failed first attempt 3 times, 2 minutes apart, then gives up (restart to try again); `requireDatabase` makes `/api/auth/*` answer `503 DATABASE_UNAVAILABLE` while disconnected. After a successful first connection, the MongoDB driver handles reconnects itself. Connection errors mid-request also map to that 503 in `errorHandler`. Mongoose connects with `dbName: "authDB"`. No docker-compose or local-db script is provided — start your own mongod.
+- Email is sent fire-and-forget via `fireAndForget(...)` (`shared/async/fireAndForget.ts`) in `auth.services.ts`. Failures are logged, not thrown. Don't `await` them in service code. If any email setting is missing, `resolveEmailConfig` (`email/config.ts`) disables email and `provider.ts` uses `DisabledEmailProvider`: nothing is sent, and outside production the message (code/reset link) is logged instead.
 - JWT is delivered via the `token` httpOnly cookie (`sameSite: "strict"`, `secure` only in production). `requireAuth` reads `req.cookies.token`, not the `Authorization` header, and rejects a token whose `ver` claim does not match `User.tokenVersion` (bumped on password reset).
 
 ## Client runtime wiring
@@ -43,6 +56,7 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 - API base URL is `/api/auth` in `apps/client/src/lib/api/client.ts` for every mode. The Vite dev server proxies `/api` to `http://localhost:5011` (`apps/client/vite.config.ts`); change that target if the server `PORT` changes.
 - There is no production reverse proxy in the repo. In production, you must serve `/api/*` from the server (or add a proxy in front of the client).
 - An axios response interceptor clears the React Query auth cache (`queryKeys.auth.me`) on any `401`, so route guards immediately drop expired sessions.
+- Backend availability: `useBackendStatus` (`features/health/`) polls `/api/health` (every 10 s while down, 60 s while up). `BackendStatusBanner` shows an automatic-retry countdown and re-checks auth on recovery. Pages disable action buttons while `isDown`. `isBackendUnavailableError` (`lib/api/health.api.ts`) treats no response, 502/503/504 (including the server's `DATABASE_UNAVAILABLE`), and the Vite proxy's bare 500 as "server down"; the interceptor uses it to trigger an immediate health re-check, and `useCheckAuthQuery` skips retries for it.
 - All auth state goes through React Query: `useCheckAuthQuery` (key `["auth","me"]`, 5 min staleTime) is the single source of truth. `useAuth` in `features/auth/useAuth.ts` derives `isAuthenticated`/`isVerified` from it. Mutations in `features/auth/mutations.ts` write into that cache.
 - Route guard logic lives in `App.tsx`: `ProtectedRoute` requires `isAuthenticated && isVerified`; `RedirectAuthenticatedUser` bounces verified users away from auth pages; `AuthGate` shows a spinner while `useAuth().isLoading`.
 
@@ -54,9 +68,9 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 - Server uses ESM (`"type": "module"`); `tsup` keeps `.js` extensions on output. Don't add CommonJS `require()`s.
 - Validation pattern on the server: routes use `validateAll(schema)` (validates `body`+`params`+`query` together) and `getValidated<T>(req)` in controllers. `resetPassword` is the only route that needs both `params` and `body` — its schema reflects that.
 - Response shape: `{ success: true|false, message?, data? }` via `shared/http/response.ts`. Errors go through `AppError` (`shared/errors/AppError.ts`) and the global `errorHandler`.
-- Email is provider-abstracted in `modules/auth/email/`. Add new providers by extending `EmailProvider` and switching on `env.EMAIL_PROVIDER` in `provider.ts`. The zod enum currently only allows `resend` — extend it too.
-- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.services.ts` — use that, don't return the mongoose doc directly. Reset/verification tokens are stored only as HMAC-SHA256 hashes; unverified users cannot log in (`EMAIL_NOT_VERIFIED`).
-- Routes are mounted at `/api` in `src/app.ts`. The auth router adds `/auth`, so the public surface is `/api/auth/{signup,login,logout,verify-email,resend-verification,forgot-password,reset-password/:token,check-auth}`.
+- Email is provider-abstracted in `modules/auth/email/`. Providers own the sender address (`ResendProvider(apiKey, from)`); senders only pass `to`/`subject`/`html`. Add new providers by implementing `EmailProvider` and switching on `config.provider` in `provider.ts`. The zod enum currently only allows `resend` — extend it too.
+- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.mappers.ts` — use that, don't return the mongoose doc directly. `login`/`verifyEmail` return `{ user, token }`; controllers set the cookie via `auth.tokens.ts`. Reset/verification tokens are stored only as HMAC-SHA256 hashes; unverified users cannot log in (`EMAIL_NOT_VERIFIED`). `verify-email` requires `{ email, code }` and locks after `MAX_VERIFICATION_ATTEMPTS` wrong tries (reset by resending). Login failures are `401 INVALID_CREDENTIALS`.
+- Routes: `app.use("/api", apiLimiter)` then `app.use("/api/auth", authRouter)` in `src/app.ts`, so the public surface is `/api/auth/{signup,login,logout,verify-email,resend-verification,forgot-password,reset-password/:token,check-auth}`.
 - Both apps have their own `.env`/`.env.example`. `apps/server/.env` is gitignored; `apps/client/.env` is currently empty and unused.
 
 ## Common pitfalls

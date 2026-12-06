@@ -19,3 +19,8 @@ export interface PublicUser {
   createdAt: Date;
   lastLogin: Date;
 }
+
+export interface AuthResult {
+  user: PublicUser;
+  token: string;
+}

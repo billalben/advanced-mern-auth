@@ -11,7 +11,9 @@ process the client talks to.
 
 - Node.js `>=20`.
 - A reachable MongoDB instance (default URI `mongodb://127.0.0.1:27017`,
-  database `authDB` — chosen by `mongoose.connect`).
+  database `authDB` — chosen by `mongoose.connect`). The server still starts
+  without it: it retries a failed connection 3 times, 2 minutes apart, then
+  gives up, and `/api/auth/*` returns `503 DATABASE_UNAVAILABLE` while disconnected.
 - A Resend account + API key + a verified sender address.
 
 ## Setup
@@ -32,7 +34,10 @@ Other scripts (run from this directory or with `pnpm --filter server <script>`):
 | `pnpm dev` | `tsx watch src/server.ts` |
 | `pnpm build` | `tsup` → `dist/` |
 | `pnpm start` | `NODE_ENV=production node dist/server.js` |
-| `pnpm typecheck` | `tsc --noEmit` |
+| `pnpm typecheck` | `tsc --noEmit` (covers `src/` and `tests/`) |
+| `pnpm test` | `vitest run` |
+| `pnpm test:watch` | `vitest` |
+| `pnpm test:coverage` | `vitest run --coverage` (report only) |
 
 ## Environment variables
 
@@ -49,39 +54,51 @@ any failure — there are no defaults for the security-sensitive keys.
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
 | `TRUST_PROXY` | no | `1` | Express `trust proxy` setting (`1`, `false`, `true`, `loopback`, or an IP/CIDR). |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
-| `RESEND_API_KEY` | yes | — | Required while `EMAIL_PROVIDER=resend`. |
-| `EMAIL_FROM_EMAIL` | yes | — | Must be a verified Resend sender. |
-| `EMAIL_FROM_NAME` | yes | — | Display name on outgoing mail. |
+| `RESEND_API_KEY` | no | — | Email is disabled if this or either `EMAIL_FROM_*` is missing. |
+| `EMAIL_FROM_EMAIL` | no | — | Must be a verified Resend sender. |
+| `EMAIL_FROM_NAME` | no | — | Display name on outgoing mail. |
 
 ## Architecture
 
 ```
 src/
-├── server.ts                # entry: connect Mongo, create HTTP server, graceful shutdown
+├── server.ts                # entry: start HTTP server, connect Mongo in the background, graceful shutdown
 ├── app.ts                   # Express app + middleware order + /api mount
 ├── config/
-│   ├── env.ts               # zod-validated env
-│   ├── database.ts          # connectDB / disconnectDB (dbName "authDB")
+│   ├── env.schema.ts        # pure zod schema + parseEnv (testable)
+│   ├── env.ts               # dotenv + startup validation (process.exit on failure)
+│   ├── database.ts          # connectWithRetry (3 retries, 2 min apart) / disconnectDB / health (dbName "authDB")
 │   └── logger.ts            # pino (pretty in dev, JSON in prod)
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
-│   ├── auth.controllers.ts  # thin HTTP layer; reads req.validated only
-│   ├── auth.services.ts     # business logic + token/cookie helpers + emails
+│   ├── auth.controllers.ts  # thin HTTP layer; sets/clears the auth cookie
+│   ├── auth.services.ts     # business logic; returns { user, token }
+│   ├── auth.tokens.ts       # verification code, JWT sign/verify, cookie helpers
+│   ├── auth.mappers.ts      # toPublicUser
+│   ├── auth.constants.ts    # TTLs, cookie age, bcrypt rounds
 │   ├── auth.schemas.ts      # zod request schemas
-│   ├── auth.types.ts        # PublicUser
+│   ├── auth.types.ts        # PublicUser / AuthResult
 │   ├── models/user.model.ts # Mongoose User schema
 │   └── email/               # provider abstraction (Resend today)
 └── shared/
+    ├── async/fireAndForget.ts # background promise + error logging
     ├── errors/AppError.ts   # typed errors consumed by the global errorHandler
     ├── http/response.ts     # ok / created / fail
     └── middlewares/         # helmet, cors, mongoSanitize, rateLimiter, parsers, validate, requireAuth
+
+tests/
+├── setup.ts                 # test env before any src import
+├── helpers/                 # memory Mongo lifecycle, fakes, email extractors
+├── unit/                    # DB-free tests
+└── integration/             # real in-memory Mongo + supertest
 ```
 
 ### Middleware order
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
-`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` →
-`apiLimiter` on `/api` → `authRouter` → `notFoundHandler` → `errorHandler`.
+`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` + `/api/health` →
+`apiLimiter` on `/api` → `requireDatabase` + `authRouter` on `/api/auth` → `notFoundHandler` →
+`errorHandler`.
 
 ### Validation
 
@@ -95,28 +112,28 @@ directly. `resetPassword` is the only route that needs both `params` and
 
 Implemented in `auth.services.ts`:
 
-- **Signup** → bcrypt hash → create user with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
-- **Verify email** → look up by hashed code → mark `isVerified`, clear the token, issue the auth cookie → fire-and-forget welcome email.
+- **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
+- **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
 - **Resend verification** → generic response; issues a fresh code only for an existing, unverified account.
-- **Login** → bcrypt compare → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`) → set `token` httpOnly cookie → update `lastLogin`.
-- **Logout** → `clearCookie("token")`.
+- **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the `token` httpOnly cookie → update `lastLogin`.
+- **Logout** → controller calls `clearAuthCookie(res)`.
 - **Forgot password** → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
 - **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
 
 The User schema is in `modules/auth/models/user.model.ts`. Public user shape
-is normalized via `toPublicUser` in `auth.services.ts` — never return the
+is normalized via `toPublicUser` in `auth.mappers.ts` — never return the
 mongoose document directly.
 
 ### JWT / cookies
 
-- JWT is signed with `JWT_SECRET` and the payload `{ userId, ver }`.
+- JWT signing/verification and the cookie helpers live in `auth.tokens.ts`. The payload is `{ userId, ver }`, signed with `JWT_SECRET`.
 - Delivered as the `token` httpOnly cookie, `sameSite: "strict"`, `secure` only when `NODE_ENV === "production"`, 1-day max age.
-- `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support. It also loads the user and rejects the token when `ver` does not match `User.tokenVersion`; password resets increment that version, so previously issued JWTs stop working immediately.
+- `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support. It calls `verifyAuthToken` and rejects the token when `ver` does not match `User.tokenVersion`; password resets increment that version, so previously issued JWTs stop working immediately.
 
 ### Health & request IDs
 
-- `GET /health` (outside `/api`, not rate limited) pings MongoDB and returns
+- `GET /health` and `GET /api/health` (both registered before `apiLimiter`, so not rate limited; the client polls `/api/health` through the Vite proxy) ping MongoDB and return
   `200 { status: "ok", db: "connected" }` or `503` when the database is
   unavailable.
 - `pino-http` assigns every request an ID: it reuses a valid `x-request-id`
@@ -130,9 +147,13 @@ Provider-abstracted in `modules/auth/email/`. `provider.ts` switches on
 that folder and extend the `EMAIL_PROVIDER` zod enum in `config/env.ts` plus
 the switch in `provider.ts`.
 
-All sends are fire-and-forget (`void sendXxxEmail(...).catch(logger.error)`).
-Failures are logged, never thrown — request paths do not depend on email
-delivery succeeding.
+If email isn't configured, the server logs a warning at startup and uses
+`DisabledEmailProvider`: nothing is sent, and outside production each
+message (including codes and reset links) is logged instead.
+
+All sends are fire-and-forget via `fireAndForget(...)`
+(`shared/async/fireAndForget.ts`). Failures are logged, never thrown — request
+paths do not depend on email delivery succeeding.
 
 ### Security
 
@@ -145,11 +166,26 @@ delivery succeeding.
 - Reset and verification tokens are stored as HMAC-SHA256 hashes, never plaintext.
 - **CSRF / same-site deployment:** state-changing requests are protected by the `sameSite: "strict"` auth cookie, which means the client and API must be deployed on the same site. If they ever live on different sites, do not relax the cookie alone — add a double-submit CSRF token (a non-httpOnly cookie plus a matching `x-csrf-token` header validated on state-changing routes).
 
+### Testing
+
+Tests live in `tests/` (outside `src/`) and run with Vitest:
+
+- `tests/unit/` — pure functions and middleware: schemas, token/cookie helpers, env parsing, error mapping, email message building.
+- `tests/integration/` — services and HTTP routes against an ephemeral MongoDB (`mongodb-memory-server`). Only the email provider and, for HTTP tests, the rate limiter are faked.
+- `tests/helpers/` — Mongo lifecycle, fake Express `Response`, email-code extraction.
+
+Principles: assert observable behavior (return values, DB state, HTTP envelopes, cookie flags), not Mongoose query arguments or exact tokens. Expiry is arranged by writing past dates to the DB, not by sleeping. The DB is reset between tests. Coverage is reported but not gated.
+
+`MONGOMS_VERSION=8.2.6` is pinned in `tests/setup.ts` to reuse the cached binary; the first run may download it.
+
 ## Where to look
 
 - Routes → [`src/modules/auth/auth.routes.ts`](./src/modules/auth/auth.routes.ts)
 - Controllers → [`src/modules/auth/auth.controllers.ts`](./src/modules/auth/auth.controllers.ts)
 - Services → [`src/modules/auth/auth.services.ts`](./src/modules/auth/auth.services.ts)
+- Tokens / cookies → [`src/modules/auth/auth.tokens.ts`](./src/modules/auth/auth.tokens.ts)
+- Public user mapper → [`src/modules/auth/auth.mappers.ts`](./src/modules/auth/auth.mappers.ts)
 - Schemas → [`src/modules/auth/auth.schemas.ts`](./src/modules/auth/auth.schemas.ts)
 - User model → [`src/modules/auth/models/user.model.ts`](./src/modules/auth/models/user.model.ts)
 - Email provider → [`src/modules/auth/email/provider.ts`](./src/modules/auth/email/provider.ts)
+- Tests → [`tests/`](./tests/)

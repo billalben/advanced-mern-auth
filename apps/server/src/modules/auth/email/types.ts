@@ -4,7 +4,6 @@ export interface EmailAddress {
 }
 
 export interface EmailMessage {
-  from: EmailAddress;
   to: EmailAddress[];
   subject: string;
   html: string;

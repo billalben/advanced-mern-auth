@@ -9,7 +9,7 @@ interface UseAuthResult {
 }
 
 export const useAuth = (): UseAuthResult => {
-  const { data, isLoading } = useCheckAuthQuery();
+  const { data, isLoading, errorUpdatedAt } = useCheckAuthQuery();
 
   const user = (data as User | null | undefined) ?? null;
 
@@ -17,6 +17,9 @@ export const useAuth = (): UseAuthResult => {
     user,
     isAuthenticated: !!user,
     isVerified: user?.isVerified ?? false,
-    isLoading,
+    // Only the very first check blocks the UI. After a failure (e.g. server
+    // down) later refetches go back to `pending`; showing the spinner again
+    // would unmount the routes on every retry.
+    isLoading: isLoading && errorUpdatedAt === 0,
   };
 };

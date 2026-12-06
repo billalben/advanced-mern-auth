@@ -32,6 +32,17 @@ export const VERIFICATION_EMAIL_TEMPLATE = (
   </html>
 `;
 
+const HTML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+export const escapeHtml = (value: string): string =>
+  value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
+
 export const WELCOME_EMAIL_TEMPLATE = (name = "there"): string => `
   <!DOCTYPE html>
   <html lang="en">
@@ -45,7 +56,7 @@ export const WELCOME_EMAIL_TEMPLATE = (name = "there"): string => `
       <h1 style="color: white; margin: 0; letter-spacing: 4px;">Welcome aboard!</h1>
     </div>
     <div style="background-color: #f9f9f9; padding: 20px;">
-      <p>Hi ${name},</p>
+      <p>Hi ${escapeHtml(name)},</p>
       <p>Your email has been verified and your account is now fully active.</p>
       <p>You can now sign in and start using the app.</p>
       <p>Best regards,<br>Your App Team</p>

@@ -13,6 +13,11 @@ export interface SignupInput {
   password: string;
 }
 
+export interface VerifyEmailInput {
+  email: string;
+  code: string;
+}
+
 export interface LoginInput {
   email: string;
   password: string;

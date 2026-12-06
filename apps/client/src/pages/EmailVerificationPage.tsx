@@ -8,6 +8,7 @@ import {
   useVerifyEmailMutation,
 } from "../features/auth/mutations";
 import toast from "react-hot-toast";
+import { useBackendStatus } from "../features/health/useBackendStatus";
 
 const VerifyEmailPage = () => {
   const location = useLocation();
@@ -25,6 +26,7 @@ const VerifyEmailPage = () => {
   } = useVerifyEmailMutation();
   const { mutateAsync: resendVerification, isPending: isResending } =
     useResendVerificationMutation();
+  const { isDown: isBackendDown } = useBackendStatus();
 
   const errorMessage = error ? extractErrorMessage(error) : null;
 
@@ -66,13 +68,18 @@ const VerifyEmailPage = () => {
     event.preventDefault();
     const verificationCode = code.join("");
 
-    await verifyEmail(verificationCode)
+    if (!email.trim()) {
+      toast.error("Enter your email address first.");
+      return;
+    }
+
+    await verifyEmail({ email: email.trim(), code: verificationCode })
       .then(() => {
         navigate("/");
         toast.success("Email verified successfully");
       })
-      .catch(() => {
-        toast.error("Error verifying email");
+      .catch((err: unknown) => {
+        toast.error(extractErrorMessage(err));
       });
   };
 
@@ -154,7 +161,13 @@ const VerifyEmailPage = () => {
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
             type="submit"
-            disabled={isPending || code.some((digit) => !digit)}
+            disabled={
+              isPending ||
+              isBackendDown ||
+              !email.trim() ||
+              code.some((digit) => !digit)
+            }
+            title={isBackendDown ? "Server unavailable" : undefined}
             className="w-full px-4 py-3 font-bold text-white rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-opacity-50 disabled:opacity-50"
           >
             {isPending ? "Verifying..." : "Verify Email"}
@@ -165,7 +178,8 @@ const VerifyEmailPage = () => {
           <button
             type="button"
             onClick={handleResend}
-            disabled={isResending}
+            disabled={isResending || isBackendDown}
+            title={isBackendDown ? "Server unavailable" : undefined}
             className="text-sm text-green-400 hover:underline disabled:opacity-50"
           >
             {isResending ? "Sending..." : "Resend code"}

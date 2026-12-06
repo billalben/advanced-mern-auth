@@ -1,10 +1,9 @@
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import { randomBytes, randomInt } from "node:crypto";
-import type { Response } from "express";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { env } from "../../config/env";
 import { logger } from "../../config/logger";
 import { AppError } from "../../shared/errors/AppError";
+import { fireAndForget } from "../../shared/async/fireAndForget";
 import { hashToken } from "../../shared/crypto/hashToken";
 import { User, type UserDoc } from "./models/user.model";
 import {
@@ -14,61 +13,37 @@ import {
   sendWelcomeEmail,
 } from "./email/senders";
 import type { LoginInput, SignupInput } from "./auth.schemas";
-import type { PublicUser } from "./auth.types";
+import type { AuthResult, PublicUser } from "./auth.types";
+import {
+  BCRYPT_ROUNDS,
+  MAX_VERIFICATION_ATTEMPTS,
+  RESET_TOKEN_TTL_MS,
+} from "./auth.constants";
+import { createVerificationCode, signAuthToken } from "./auth.tokens";
+import { toPublicUser, type PublicUserSource } from "./auth.mappers";
 
-const TOKEN_EXPIRATION = "1d";
-const COOKIE_EXPIRATION_MS = 86_400_000; // 1 day
-const VERIFICATION_TOKEN_TTL_MS = 3_600_000; // 1 hour
-const RESET_TOKEN_TTL_MS = 1_800_000; // 30 minutes
-const BCRYPT_ROUNDS = 12;
+const toPublic = (user: UserDoc): PublicUser =>
+  toPublicUser(user.toObject() as unknown as PublicUserSource);
 
-interface VerificationCode {
-  code: string;
-  hash: string;
-  expiresAt: Date;
-}
-
-const createVerificationCode = (): VerificationCode => {
-  const code = randomInt(100_000, 1_000_000).toString();
-  return {
-    code,
-    hash: hashToken(code),
-    expiresAt: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS),
-  };
+const hashesMatch = (a: string, b: string): boolean => {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
 };
 
-const signAuthToken = (userId: string, tokenVersion: number): string => {
-  return jwt.sign({ userId, ver: tokenVersion }, env.JWT_SECRET, {
-    expiresIn: TOKEN_EXPIRATION,
-  });
-};
+const isDuplicateKeyError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  (error as { code?: unknown }).code === 11000;
 
-const setAuthCookie = (res: Response, token: string): void => {
-  res.cookie("token", token, {
-    httpOnly: true,
-    secure: env.NODE_ENV === "production",
-    sameSite: "strict",
-    maxAge: COOKIE_EXPIRATION_MS,
-  });
-};
-
-const toPublicUser = (user: UserDoc): PublicUser => {
-  const doc = user as unknown as {
-    toObject: () => Record<string, unknown>;
-  };
-  const obj = doc.toObject();
-  const id = obj._id as { toString: () => string };
-  const createdAt = obj.createdAt as Date;
-  const lastLogin = obj.lastLogin as Date;
-  return {
-    id: id.toString(),
-    email: obj.email as string,
-    name: obj.name as string,
-    isVerified: obj.isVerified as boolean,
-    createdAt,
-    lastLogin,
-  };
-};
+// Compared against when the email is unknown, so a missing account takes as
+// long to reject as a wrong password (prevents account discovery by timing).
+let dummyPasswordHash: Promise<string> | undefined;
+const getDummyPasswordHash = (): Promise<string> =>
+  (dummyPasswordHash ??= bcrypt.hash(
+    randomBytes(16).toString("hex"),
+    BCRYPT_ROUNDS,
+  ));
 
 export const signup = async (
   input: SignupInput,
@@ -83,56 +58,86 @@ export const signup = async (
   const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
   const verification = createVerificationCode();
 
-  const user = await User.create({
-    name,
-    email,
-    password: hashedPassword,
-    verificationTokenHash: verification.hash,
-    verificationTokenExpiresAt: verification.expiresAt,
-  });
+  let user: UserDoc;
+  try {
+    user = await User.create({
+      name,
+      email,
+      password: hashedPassword,
+      verificationTokenHash: verification.hash,
+      verificationTokenExpiresAt: verification.expiresAt,
+      verificationAttempts: 0,
+    });
+  } catch (error) {
+    // Two signups for the same email can both pass the check above; the
+    // unique index rejects the second one.
+    if (isDuplicateKeyError(error)) {
+      throw AppError.conflict("User already exists", "EMAIL_TAKEN");
+    }
+    throw error;
+  }
 
-  void sendVerificationEmail(user.email, verification.code).catch((error) => {
-    logger.error(
-      { err: error, email: user.email, userId: user._id },
-      "Background verification email failed",
-    );
-  });
+  fireAndForget(
+    sendVerificationEmail(user.email, verification.code),
+    (error) => {
+      logger.error(
+        { err: error, email: user.email, userId: user._id },
+        "Background verification email failed",
+      );
+    },
+  );
 
   return { name, email };
 };
 
 export const verifyEmail = async (
-  res: Response,
+  email: string,
   code: string,
-): Promise<{ user: PublicUser }> => {
-  const user = await User.findOne({
-    verificationTokenHash: hashToken(code),
-    verificationTokenExpiresAt: { $gt: new Date() },
-  });
+): Promise<AuthResult> => {
+  // Count the attempt atomically before checking the code, so parallel
+  // guesses can't get past the attempt limit.
+  const user = await User.findOneAndUpdate(
+    {
+      email,
+      isVerified: false,
+      verificationTokenExpiresAt: { $gt: new Date() },
+    },
+    { $inc: { verificationAttempts: 1 } },
+    { new: true },
+  ).select("+verificationTokenHash");
 
-  if (!user) {
+  if (!user?.verificationTokenHash) {
+    throw AppError.badRequest("Invalid or expired verification code");
+  }
+
+  if ((user.verificationAttempts ?? 0) > MAX_VERIFICATION_ATTEMPTS) {
+    throw AppError.badRequest(
+      "Too many attempts. Request a new verification code",
+      "VERIFICATION_LOCKED",
+    );
+  }
+
+  if (!hashesMatch(user.verificationTokenHash, hashToken(code))) {
     throw AppError.badRequest("Invalid or expired verification code");
   }
 
   user.isVerified = true;
+  user.verificationAttempts = 0;
   user.verificationTokenHash = null as unknown as string;
   user.verificationTokenExpiresAt = undefined as unknown as Date;
   user.lastLogin = new Date();
   await user.save();
 
-  setAuthCookie(
-    res,
-    signAuthToken(user._id.toString(), user.tokenVersion ?? 0),
-  );
+  const token = signAuthToken(user._id.toString(), user.tokenVersion ?? 0);
 
-  void sendWelcomeEmail(user.email, user.name).catch((error) => {
+  fireAndForget(sendWelcomeEmail(user.email, user.name), (error) => {
     logger.error(
       { err: error, email: user.email, userId: user._id },
       "Background welcome email failed",
     );
   });
 
-  return { user: toPublicUser(user) };
+  return { user: toPublic(user), token };
 };
 
 export const resendVerification = async (email: string): Promise<void> => {
@@ -142,27 +147,30 @@ export const resendVerification = async (email: string): Promise<void> => {
   const verification = createVerificationCode();
   user.verificationTokenHash = verification.hash;
   user.verificationTokenExpiresAt = verification.expiresAt;
+  user.verificationAttempts = 0;
   await user.save();
 
-  void sendVerificationEmail(user.email, verification.code).catch((error) => {
-    logger.error(
-      { err: error, email: user.email, userId: user._id },
-      "Background verification email failed",
-    );
-  });
+  fireAndForget(
+    sendVerificationEmail(user.email, verification.code),
+    (error) => {
+      logger.error(
+        { err: error, email: user.email, userId: user._id },
+        "Background verification email failed",
+      );
+    },
+  );
 };
 
-export const login = async (
-  res: Response,
-  input: LoginInput,
-): Promise<{ user: PublicUser }> => {
+export const login = async (input: LoginInput): Promise<AuthResult> => {
   const { email, password } = input;
 
   const user = await User.findOne({ email });
-  if (!user) throw AppError.badRequest("Invalid credentials");
+  const passwordHash = user?.password ?? (await getDummyPasswordHash());
+  const ok = await bcrypt.compare(password, passwordHash);
 
-  const ok = await bcrypt.compare(password, user.password);
-  if (!ok) throw AppError.badRequest("Invalid credentials");
+  if (!user || !ok) {
+    throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
+  }
 
   if (!user.isVerified) {
     throw AppError.forbidden(
@@ -172,16 +180,11 @@ export const login = async (
   }
 
   const token = signAuthToken(user._id.toString(), user.tokenVersion ?? 0);
-  setAuthCookie(res, token);
 
   user.lastLogin = new Date();
   await user.save();
 
-  return { user: toPublicUser(user) };
-};
-
-export const logout = (res: Response): void => {
-  res.clearCookie("token");
+  return { user: toPublic(user), token };
 };
 
 export const forgotPassword = async (email: string): Promise<void> => {
@@ -196,12 +199,15 @@ export const forgotPassword = async (email: string): Promise<void> => {
   await user.save();
 
   const resetURL = `${env.CLIENT_URL}/reset-password/${resetToken}`;
-  void sendPasswordResetEmail(user.email, resetURL).catch((error) => {
-    logger.error(
-      { err: error, email: user.email },
-      "Background password reset email failed",
-    );
-  });
+  fireAndForget(
+    sendPasswordResetEmail(user.email, resetURL),
+    (error) => {
+      logger.error(
+        { err: error, email: user.email },
+        "Background password reset email failed",
+      );
+    },
+  );
 };
 
 export const resetPassword = async (
@@ -222,7 +228,7 @@ export const resetPassword = async (
   user.resetPasswordExpiresAt = undefined as unknown as Date;
   await user.save();
 
-  void sendResetSuccessEmail(user.email).catch((error) => {
+  fireAndForget(sendResetSuccessEmail(user.email), (error) => {
     logger.error(
       { err: error, email: user.email },
       "Background reset success email failed",
@@ -234,7 +240,7 @@ export const checkAuth = async (
   userId: string,
 ): Promise<{ user: PublicUser }> => {
   const user = await User.findById(userId).select("-password");
-  if (!user) throw AppError.badRequest("User not found");
+  if (!user) throw AppError.unauthorized("User not found");
 
-  return { user: toPublicUser(user) };
+  return { user: toPublic(user) };
 };
