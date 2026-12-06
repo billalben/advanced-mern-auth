@@ -59,7 +59,7 @@ const DashboardPage = () => {
           </p>
           <p className="text-gray-300">
             <span className="font-bold">Last Login: </span>
-            {formatDate(user?.lastLogin as string)}
+            {user?.lastLogin ? formatDate(user.lastLogin) : "Never"}
           </p>
         </div>
       </div>

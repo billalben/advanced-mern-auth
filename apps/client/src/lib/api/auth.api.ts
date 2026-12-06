@@ -14,7 +14,22 @@ export interface ApiError {
   status: number;
   message: string;
   code?: string;
+  /** Server validation errors by field name (e.g. `{ email: "Invalid email address" }`). */
+  fields?: Record<string, string>;
 }
+
+/** `[{ path: "body.email", message }]` → `{ email: message }` (first message per field). */
+const toFieldErrors = (
+  fields: { path: string; message: string }[] | undefined,
+): Record<string, string> | undefined => {
+  if (!fields?.length) return undefined;
+  const result: Record<string, string> = {};
+  for (const { path, message } of fields) {
+    const name = path.replace(/^(body|params|query)\./, "");
+    result[name] ??= message;
+  }
+  return result;
+};
 
 export interface ApiFailureBody {
   success: false;
@@ -44,7 +59,13 @@ export const toApiError = (error: unknown): ApiError => {
     const data = error.response?.data as ApiFailureBody | undefined;
     const message = data?.message ?? error.message ?? "Request failed";
     const code = data?.code;
-    return code ? { status, message, code } : { status, message };
+    const fields = toFieldErrors(data?.data?.fields);
+    return {
+      status,
+      message,
+      ...(code ? { code } : {}),
+      ...(fields ? { fields } : {}),
+    };
   }
   return { status: 0, message: "Request failed" };
 };

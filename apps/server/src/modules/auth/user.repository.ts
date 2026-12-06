@@ -62,6 +62,12 @@ export interface UserRepository {
 
   recordLogin(id: string, now: Date): Promise<User | null>;
 
+  /**
+   * Deletes unverified users created before `createdBefore` (optionally only
+   * the one with `email`). Verified users are never touched. Returns the count.
+   */
+  deleteStaleUnverified(createdBefore: Date, email?: string): Promise<number>;
+
   /** Bumps `tokenVersion`, invalidating every JWT issued to the user so far. */
   revokeSessions(id: string): Promise<User | null>;
 

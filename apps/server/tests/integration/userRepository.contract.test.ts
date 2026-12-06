@@ -63,7 +63,7 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
       });
       expect(typeof created.id).toBe("string");
       expect(created.createdAt).toBeInstanceOf(Date);
-      expect(created.lastLogin).toBeInstanceOf(Date);
+      expect(created.lastLogin).toBeNull();
 
       expect(await users.findById(created.id)).toEqual(created);
       expect(await users.findByEmail("user@example.com")).toEqual(created);
@@ -215,6 +215,32 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
         lastLogin: now,
       });
       expect(await users.registerVerificationAttempt(user.email, new Date())).toBeNull();
+    });
+  });
+
+  describe("deleteStaleUnverified", () => {
+    it("deletes unverified users created before the cutoff, never verified ones", async () => {
+      const stale = await users.create(newUser({ email: "stale@example.com" }));
+      const verified = await users.create(newUser({ email: "verified@example.com" }));
+      await users.markVerified(verified.id, new Date());
+
+      expect(await users.deleteStaleUnverified(new Date(Date.now() - HOUR))).toBe(0);
+      expect(await users.findById(stale.id)).not.toBeNull();
+
+      expect(await users.deleteStaleUnverified(new Date(Date.now() + HOUR))).toBe(1);
+      expect(await users.findById(stale.id)).toBeNull();
+      expect(await users.findById(verified.id)).not.toBeNull();
+    });
+
+    it("can be limited to one email", async () => {
+      await users.create(newUser({ email: "a@example.com" }));
+      await users.create(newUser({ email: "b@example.com" }));
+
+      expect(
+        await users.deleteStaleUnverified(new Date(Date.now() + HOUR), "a@example.com"),
+      ).toBe(1);
+      expect(await users.findByEmail("a@example.com")).toBeNull();
+      expect(await users.findByEmail("b@example.com")).not.toBeNull();
     });
   });
 

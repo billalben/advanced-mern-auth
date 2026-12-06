@@ -4,7 +4,8 @@ export interface User {
   name: string;
   isVerified: boolean;
   createdAt: string;
-  lastLogin: string;
+  /** null until the first login. */
+  lastLogin: string | null;
 }
 
 export interface SignupInput {

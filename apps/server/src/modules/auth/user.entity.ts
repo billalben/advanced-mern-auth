@@ -8,7 +8,8 @@ export interface User {
   name: string;
   passwordHash: string;
   isVerified: boolean;
-  lastLogin: Date;
+  /** `null` until the first login (verifying the email counts as one). */
+  lastLogin: Date | null;
   createdAt: Date;
   /** Bumped to revoke every JWT issued before (e.g. on password reset). */
   tokenVersion: number;

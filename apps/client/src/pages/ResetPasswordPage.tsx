@@ -1,18 +1,24 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { motion } from "framer-motion";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import Input from "../components/Input";
 import { Lock } from "lucide-react";
 import { extractErrorMessage } from "../lib/api/auth.api";
 import { useResetPasswordMutation } from "../features/auth/mutations";
 import { useBackendStatus } from "../features/health/useBackendStatus";
 import toast from "react-hot-toast";
+import { validateNewPassword } from "../features/auth/validation";
+
+interface ResetLocationState {
+  resetToken?: string;
+}
 
 const ResetPasswordPage = () => {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | undefined>();
 
   const {
     mutateAsync: resetPassword,
@@ -23,21 +29,37 @@ const ResetPasswordPage = () => {
 
   const errorMessage = error ? extractErrorMessage(error) : null;
 
-  const { token } = useParams();
+  const params = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
+  const token =
+    params.token ?? (location.state as ResetLocationState | null)?.resetToken;
+
+  // Move the token out of the address bar (history, screenshots, shoulder
+  // surfing) into history state, which still survives a page refresh.
+  useEffect(() => {
+    if (params.token) {
+      navigate("/reset-password", {
+        replace: true,
+        state: { resetToken: params.token } satisfies ResetLocationState,
+      });
+    }
+  }, [params.token, navigate]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    const invalid = validateNewPassword(password);
+    setPasswordError(invalid);
+    if (invalid) return;
 
     if (password !== confirmPassword) {
       toast.error("Passwords do not match");
       return;
     }
+    if (!token) return;
     try {
-      const message = await resetPassword({
-        token: token as string,
-        password,
-      });
+      const message = await resetPassword({ token, password });
       setSuccessMessage(message);
 
       toast.success(
@@ -47,9 +69,25 @@ const ResetPasswordPage = () => {
         navigate("/login");
       }, 2000);
     } catch {
-      toast.error("Error resetting password");
+      // Shown inline (errorMessage).
     }
   };
+
+  if (!token) {
+    return (
+      <div className="w-full max-w-md p-8 text-center bg-gray-800 bg-opacity-50 shadow-xl rounded-2xl backdrop-blur-xl">
+        <h2 className="mb-4 text-2xl font-bold text-green-400">
+          Invalid reset link
+        </h2>
+        <p className="mb-6 text-gray-300">
+          This password reset link is missing or incomplete. Request a new one.
+        </p>
+        <Link to="/forgot-password" className="text-green-400 hover:underline">
+          Request a new reset link
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <motion.div
@@ -81,7 +119,11 @@ const ResetPasswordPage = () => {
             placeholder="New Password"
             autoComplete="new-password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            error={passwordError}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              setPasswordError(undefined);
+            }}
             required
             aria-invalid={!!errorMessage}
             aria-describedby={errorMessage ? "reset-error" : undefined}

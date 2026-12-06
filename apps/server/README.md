@@ -131,7 +131,7 @@ directly. `resetPassword` is the only route that needs both `params` and
 
 Implemented in `auth.services.ts`:
 
-- **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
+- **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email. An unverified account older than `UNVERIFIED_ACCOUNT_TTL_MS` (7 days) no longer holds its email: signup replaces it, and `startUnverifiedCleanupJob` (`auth.jobs.ts`, started in `server.ts`) deletes such accounts hourly. `lastLogin` stays `null` until the first login (verifying counts).
 - **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
 - **Resend verification** → generic response for unknown/verified emails; for an unverified account issues a fresh code (resets the 5-attempt counter) at most once a minute and 5 times an hour, signup included (`VERIFICATION_CODE_SEND_POLICY`), otherwise `429 RESEND_LIMITED`. Enforced atomically by `UserRepository.issueVerificationCode`, so resending can't be used to get unlimited guesses.
 - **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the auth cookie → update `lastLogin`.
@@ -153,7 +153,7 @@ sees the `User` entity. Public user shape is normalized via `toPublicUser` in
 
 ### Health & request IDs
 
-- `GET /health` and `GET /api/health` (both registered before `apiLimiter`, so not rate limited; the client polls `/api/health` through the Vite proxy) ping MongoDB and return
+- `GET /health` and `GET /api/health` (both registered before `apiLimiter`, so not rate limited; the client polls `/api/health` through the Vite proxy) ping MongoDB (result cached for 2 s, so polling can't hammer the database) and return
   `200 { status: "ok", db: "connected" }` or `503` when the database is
   unavailable.
 - `pino-http` assigns every request an ID: it reuses a valid `x-request-id`

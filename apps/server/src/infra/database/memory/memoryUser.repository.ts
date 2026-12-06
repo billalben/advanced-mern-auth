@@ -52,7 +52,7 @@ export const createMemoryUserRepository = (): UserRepository => {
         name: input.name,
         passwordHash: input.passwordHash,
         isVerified: false,
-        lastLogin: now,
+        lastLogin: null,
         createdAt: now,
         tokenVersion: 0,
         verificationCodeHash: input.verificationCodeHash,
@@ -123,6 +123,21 @@ export const createMemoryUserRepository = (): UserRepository => {
       return update(id, (user) => {
         user.lastLogin = now;
       });
+    },
+
+    async deleteStaleUnverified(createdBefore, email) {
+      let deleted = 0;
+      for (const [id, user] of users) {
+        if (
+          !user.isVerified &&
+          user.createdAt < createdBefore &&
+          (email === undefined || user.email === email)
+        ) {
+          users.delete(id);
+          deleted += 1;
+        }
+      }
+      return deleted;
     },
 
     async revokeSessions(id) {

@@ -5,6 +5,7 @@ import express, {
 } from "express";
 import { createAuthRouter } from "./modules/auth/auth.routes";
 import type { Container } from "./container";
+import { cacheResult } from "./shared/async/cacheResult";
 import { helmetMiddleware } from "./shared/middlewares/security/helmet";
 import { corsMiddleware } from "./shared/middlewares/security/cors";
 import { mongoSanitizeMiddleware } from "./shared/middlewares/security/mongoSanitize";
@@ -17,10 +18,13 @@ import { createErrorHandler } from "./shared/middlewares/errors/errorHandler";
 import { fail, ok } from "./shared/http/response";
 import { env } from "./config/env";
 
-const createHealthHandler =
-  ({ db }: Container) =>
-  async (_req: Request, res: Response): Promise<void> => {
-    const dbHealthy = await db.healthCheck();
+const HEALTH_CACHE_TTL_MS = 2_000;
+
+const createHealthHandler = ({ db }: Container) => {
+  const checkDatabase = cacheResult(() => db.healthCheck(), HEALTH_CACHE_TTL_MS);
+
+  return async (_req: Request, res: Response): Promise<void> => {
+    const dbHealthy = await checkDatabase();
 
     if (!dbHealthy) {
       fail(res, 503, "Service unavailable", {
@@ -31,6 +35,7 @@ const createHealthHandler =
 
     ok(res, { status: "ok", db: "connected" });
   };
+};
 
 export const createApp = (container: Container): Express => {
   const app = express();

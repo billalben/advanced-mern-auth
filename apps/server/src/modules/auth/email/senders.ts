@@ -1,9 +1,9 @@
 import { emailProvider } from "./provider";
 import {
-  PASSWORD_RESET_REQUEST_TEMPLATE,
-  PASSWORD_RESET_SUCCESS_TEMPLATE,
-  VERIFICATION_EMAIL_TEMPLATE,
-  WELCOME_EMAIL_TEMPLATE,
+  passwordResetEmail,
+  passwordResetSuccessEmail,
+  verificationEmail,
+  welcomeEmail,
 } from "./templates";
 
 const requireField = (
@@ -31,7 +31,7 @@ export const sendVerificationEmail = async (
   await emailProvider.send({
     to: [{ email: recipient }],
     subject: "Verify your email",
-    html: VERIFICATION_EMAIL_TEMPLATE(token),
+    ...verificationEmail(token),
   });
 };
 
@@ -45,7 +45,7 @@ export const sendWelcomeEmail = async (
   await emailProvider.send({
     to: [{ email: recipient }],
     subject: "Welcome to the app",
-    html: WELCOME_EMAIL_TEMPLATE(recipientName),
+    ...welcomeEmail(recipientName),
   });
 };
 
@@ -59,7 +59,7 @@ export const sendPasswordResetEmail = async (
   await emailProvider.send({
     to: [{ email: recipient }],
     subject: "Reset your password",
-    html: PASSWORD_RESET_REQUEST_TEMPLATE(url),
+    ...passwordResetEmail(url),
   });
 };
 
@@ -73,6 +73,6 @@ export const sendResetSuccessEmail = async (email: string): Promise<void> => {
   await emailProvider.send({
     to: [{ email: recipient }],
     subject: "Password Reset Successful",
-    html: PASSWORD_RESET_SUCCESS_TEMPLATE(),
+    ...passwordResetSuccessEmail(),
   });
 };

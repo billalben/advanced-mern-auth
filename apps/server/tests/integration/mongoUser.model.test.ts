@@ -13,5 +13,8 @@ describe("Mongo user model", () => {
 
     expect(byKey("email")).toMatchObject({ unique: true });
     expect(byKey("resetPasswordTokenHash")).toMatchObject({ sparse: true });
+    expect(byKey("createdAt")).toMatchObject({
+      partialFilterExpression: { isVerified: false },
+    });
   });
 });

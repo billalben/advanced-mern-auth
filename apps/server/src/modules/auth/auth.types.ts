@@ -11,7 +11,7 @@ export interface PublicUser {
   name: string;
   isVerified: boolean;
   createdAt: Date;
-  lastLogin: Date;
+  lastLogin: Date | null;
 }
 
 export interface AuthResult {

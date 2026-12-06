@@ -3,6 +3,7 @@ import { env } from "./config/env";
 import { logger } from "./config/logger";
 import { createApp } from "./app";
 import { createContainer } from "./container";
+import { startUnverifiedCleanupJob } from "./modules/auth/auth.jobs";
 
 // After this long, shutdown stops waiting for open connections and exits, so a
 // hung request can't block a redeploy.
@@ -23,7 +24,10 @@ const main = (): void => {
     process.exit(1);
   });
 
-  void container.db.start();
+  const cleanupJob = startUnverifiedCleanupJob(container);
+  void container.db.start().then((connected) => {
+    if (connected) void cleanupJob.runNow();
+  });
 
   let shuttingDown = false;
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
@@ -35,6 +39,7 @@ const main = (): void => {
       logger.error("Graceful shutdown timed out; forcing exit");
       process.exit(1);
     }, SHUTDOWN_TIMEOUT_MS).unref();
+    cleanupJob.stop();
 
     await new Promise<void>((resolve) => {
       server.close(() => resolve());

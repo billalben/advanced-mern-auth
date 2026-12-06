@@ -33,6 +33,7 @@ describe("email senders", () => {
       subject: "Verify your email",
     });
     expect(lastMessage().html).toContain("123456");
+    expect(lastMessage().text).toContain("123456");
   });
 
   it("sends a welcome email containing the name", async () => {

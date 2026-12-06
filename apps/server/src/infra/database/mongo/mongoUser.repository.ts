@@ -26,7 +26,7 @@ const toUser = (doc: UserDoc): User => ({
   name: doc.name,
   passwordHash: doc.password,
   isVerified: doc.isVerified,
-  lastLogin: doc.lastLogin,
+  lastLogin: doc.lastLogin ?? null,
   createdAt: doc.createdAt,
   tokenVersion: doc.tokenVersion ?? 0,
   verificationCodeHash: doc.verificationTokenHash ?? null,
@@ -174,6 +174,15 @@ export const createMongoUserRepository = (): UserRepository => ({
 
   recordLogin(id, now) {
     return updateById(id, { $set: { lastLogin: now } });
+  },
+
+  async deleteStaleUnverified(createdBefore, email) {
+    const result = await UserModel.deleteMany({
+      isVerified: false,
+      createdAt: { $lt: createdBefore },
+      ...(email !== undefined ? { email } : {}),
+    });
+    return result.deletedCount;
   },
 
   revokeSessions(id) {

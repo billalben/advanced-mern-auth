@@ -10,6 +10,7 @@ import {
   BCRYPT_ROUNDS,
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
+  UNVERIFIED_ACCOUNT_TTL_MS,
   VERIFICATION_CODE_SEND_POLICY,
 } from "./auth.constants";
 import { createVerificationCode, signAuthToken } from "./auth.tokens";
@@ -54,7 +55,13 @@ export const createAuthService = ({
   clientUrl,
   now = () => new Date(),
 }: AuthServiceDeps) => {
-  /** Sends an email in the background; failures are logged, never thrown. */
+  const unverifiedCutoff = (): Date =>
+    new Date(now().getTime() - UNVERIFIED_ACCOUNT_TTL_MS);
+
+  /**
+   * Sends an email in the background; failures are logged, never thrown.
+   * Log context carries the user id only — no email addresses (PII) in logs.
+   */
   const sendInBackground = (
     send: Promise<void>,
     context: Record<string, unknown>,
@@ -70,7 +77,15 @@ export const createAuthService = ({
   ): Promise<{ name: string; email: string }> => {
     const { name, email, password } = input;
 
-    if (await users.findByEmail(email)) throw emailTaken();
+    const existing = await users.findByEmail(email);
+    if (existing) {
+      // An abandoned, never-verified signup doesn't hold the email forever.
+      const stale =
+        !existing.isVerified &&
+        existing.createdAt < unverifiedCutoff();
+      if (!stale) throw emailTaken();
+      await users.deleteStaleUnverified(unverifiedCutoff(), email);
+    }
 
     const sentAt = now();
     const verification = createVerificationCode(sentAt);
@@ -91,7 +106,7 @@ export const createAuthService = ({
 
     sendInBackground(
       mailer.sendVerification(user.email, verification.code),
-      { email: user.email, userId: user.id },
+      { userId: user.id },
       "Background verification email failed",
     );
 
@@ -128,7 +143,7 @@ export const createAuthService = ({
 
     sendInBackground(
       mailer.sendWelcome(verified.email, verified.name),
-      { email: verified.email, userId: verified.id },
+      { userId: verified.id },
       "Background welcome email failed",
     );
 
@@ -158,7 +173,7 @@ export const createAuthService = ({
 
     sendInBackground(
       mailer.sendVerification(user.email, verification.code),
-      { email: user.email, userId: user.id },
+      { userId: user.id },
       "Background verification email failed",
     );
   };
@@ -198,7 +213,7 @@ export const createAuthService = ({
     const resetURL = `${clientUrl}/reset-password/${resetToken}`;
     sendInBackground(
       mailer.sendPasswordReset(user.email, resetURL),
-      { email: user.email },
+      { userId: user.id },
       "Background password reset email failed",
     );
   };
@@ -221,7 +236,7 @@ export const createAuthService = ({
 
     sendInBackground(
       mailer.sendResetSuccess(updated.email),
-      { email: updated.email },
+      { userId: updated.id },
       "Background reset success email failed",
     );
   };
@@ -238,6 +253,10 @@ export const createAuthService = ({
     if (!user) throw AppError.unauthorized("User not found");
   };
 
+  /** Deletes unverified accounts older than the TTL. Run periodically. */
+  const purgeStaleUnverified = (): Promise<number> =>
+    users.deleteStaleUnverified(unverifiedCutoff());
+
   return {
     signup,
     verifyEmail,
@@ -247,6 +266,7 @@ export const createAuthService = ({
     resetPassword,
     checkAuth,
     logoutAll,
+    purgeStaleUnverified,
   };
 };
 

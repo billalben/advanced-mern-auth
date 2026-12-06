@@ -10,6 +10,7 @@ import {
 import {
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
+  UNVERIFIED_ACCOUNT_TTL_MS,
   VERIFICATION_CODE_SEND_POLICY,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
@@ -127,6 +128,33 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       expect(mailer.sendVerification).toHaveBeenCalledTimes(1);
     });
 
+    it("starts with no lastLogin until the first login", async () => {
+      await authService.signup(signupInput);
+      expect((await findUser())?.lastLogin).toBeNull();
+    });
+
+    it("replaces an expired unverified signup for the same email", async () => {
+      await authService.signup(signupInput);
+      const abandoned = await findUser();
+      advanceClock(UNVERIFIED_ACCOUNT_TTL_MS + 1);
+
+      await expect(authService.signup(signupInput)).resolves.toEqual({
+        name: signupInput.name,
+        email: signupInput.email,
+      });
+      const fresh = await findUser();
+      expect(fresh?.id).not.toBe(abandoned?.id);
+    });
+
+    it("still refuses an email whose unverified signup has not expired", async () => {
+      await authService.signup(signupInput);
+      advanceClock(UNVERIFIED_ACCOUNT_TTL_MS - 60_000);
+
+      await expect(authService.signup(signupInput)).rejects.toMatchObject({
+        code: "EMAIL_TAKEN",
+      });
+    });
+
     it("returns EMAIL_TAKEN for one of two simultaneous signups with the same email", async () => {
       const results = await Promise.allSettled([
         authService.signup(signupInput),
@@ -155,7 +183,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
         isVerified: true,
       });
       expect(result.user).not.toHaveProperty("passwordHash");
-      expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+      expect(result.user.lastLogin?.getTime()).toBeGreaterThanOrEqual(before);
       expect(verifyAuthToken(result.token)).toMatchObject({
         userId: result.user.id,
         ver: 0,
@@ -324,14 +352,14 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
         isVerified: true,
       });
       expect(result.user).not.toHaveProperty("passwordHash");
-      expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+      expect(result.user.lastLogin?.getTime()).toBeGreaterThanOrEqual(before);
       expect(verifyAuthToken(result.token)).toMatchObject({
         userId: user.id,
         ver: 0,
       });
 
       const updated = await users.findById(user.id);
-      expect(updated?.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+      expect(updated?.lastLogin?.getTime()).toBeGreaterThanOrEqual(before);
     });
 
     it("rejects an unknown email with the same message as a wrong password", async () => {
@@ -481,6 +509,23 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       await expect(
         authService.logoutAll("000000000000000000000000"),
       ).rejects.toMatchObject({ statusCode: 401 });
+    });
+  });
+
+  describe("purgeStaleUnverified", () => {
+    it("deletes only unverified accounts older than the TTL", async () => {
+      await authService.signup(signupInput);
+      await authService.signup({ ...signupInput, email: "verified@example.com" });
+      const toVerify = await users.findByEmail("verified@example.com");
+      if (!toVerify) throw new Error("seed failed");
+      await users.markVerified(toVerify.id, new Date());
+
+      expect(await authService.purgeStaleUnverified()).toBe(0);
+
+      advanceClock(UNVERIFIED_ACCOUNT_TTL_MS + 1);
+      expect(await authService.purgeStaleUnverified()).toBe(1);
+      expect(await findUser()).toBeNull();
+      expect(await users.findByEmail("verified@example.com")).not.toBeNull();
     });
   });
 

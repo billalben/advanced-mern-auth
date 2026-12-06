@@ -23,9 +23,10 @@ const userSchema = new Schema(
       required: true,
       trim: true,
     },
+    // null until the first login.
     lastLogin: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
     isVerified: {
       type: Boolean,
@@ -49,6 +50,11 @@ const userSchema = new Schema(
 // Reset links look users up by token hash; without an index every request
 // scans the collection. Sparse: the field is unset for most users.
 userSchema.index({ resetPasswordTokenHash: 1 }, { sparse: true });
+// Supports the periodic cleanup of stale unverified accounts.
+userSchema.index(
+  { createdAt: 1 },
+  { partialFilterExpression: { isVerified: false } },
+);
 
 export type UserAttrs = InferSchemaType<typeof userSchema>;
 export type UserDoc = HydratedDocument<UserAttrs>;
