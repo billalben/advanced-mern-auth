@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+/** Treats a missing or blank value (e.g. `RESEND_API_KEY=`) as not set. */
+const optionalString = <T extends z.ZodType<string>>(schema: T) =>
+  z.preprocess(
+    (value) =>
+      typeof value === "string" && value.trim() === "" ? undefined : value,
+    schema.optional(),
+  );
+
 export const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "production", "test"])
@@ -17,10 +25,14 @@ export const envSchema = z.object({
       const hops = Number(value);
       return Number.isInteger(hops) && hops >= 0 ? hops : value;
     }),
+  // Email is optional: when any of these are missing the server still starts
+  // and email sending is disabled (see modules/auth/email/config.ts).
   EMAIL_PROVIDER: z.enum(["resend"]).default("resend"),
-  RESEND_API_KEY: z.string().min(1, "RESEND_API_KEY is required"),
-  EMAIL_FROM_EMAIL: z.email("EMAIL_FROM_EMAIL must be a valid email"),
-  EMAIL_FROM_NAME: z.string().min(1, "EMAIL_FROM_NAME is required"),
+  RESEND_API_KEY: optionalString(z.string()),
+  EMAIL_FROM_EMAIL: optionalString(
+    z.email("EMAIL_FROM_EMAIL must be a valid email"),
+  ),
+  EMAIL_FROM_NAME: optionalString(z.string()),
 });
 
 export type Env = z.infer<typeof envSchema>;

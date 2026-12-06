@@ -1,8 +1,8 @@
 import mongoose from "mongoose";
 import { logger } from "./logger";
 
-const INITIAL_RETRY_DELAY_MS = 2_000;
-const MAX_RETRY_DELAY_MS = 30_000;
+const RETRY_DELAY_MS = 2 * 60_000; // 2 minutes between attempts
+const MAX_RETRIES = 3; // after the first attempt; then give up
 // Fail each attempt quickly instead of the driver's 30s default, so retries
 // (and the logs about them) happen at a predictable pace.
 const SERVER_SELECTION_TIMEOUT_MS = 5_000;
@@ -32,36 +32,36 @@ export const isDatabaseConnected = (): boolean =>
   mongoose.connection.readyState === 1;
 
 export interface DatabaseConnection {
-  /** Resolves once the first connection succeeds (never rejects). */
-  ready: Promise<void>;
+  /**
+   * Resolves `true` once connected, or `false` after the last retry fails
+   * (or `stop()` is called). Never rejects.
+   */
+  ready: Promise<boolean>;
   /** Cancels any pending retry. */
   stop: () => void;
 }
 
 interface RetryOptions {
-  initialDelayMs?: number;
-  maxDelayMs?: number;
+  retryDelayMs?: number;
+  maxRetries?: number;
 }
 
 /**
- * Connects to MongoDB without blocking startup. Failed attempts are retried
- * with exponential backoff (2s, 4s, 8s, ... capped at 30s) until one succeeds
- * or `stop()` is called. While disconnected, API routes answer 503.
+ * Connects to MongoDB without blocking startup. A failed first attempt is
+ * retried up to 3 times, 2 minutes apart; after that it gives up and the
+ * server keeps running with API routes answering 503 until it is restarted.
  */
 export const connectWithRetry = (
   connectionURI: string,
-  {
-    initialDelayMs = INITIAL_RETRY_DELAY_MS,
-    maxDelayMs = MAX_RETRY_DELAY_MS,
-  }: RetryOptions = {},
+  { retryDelayMs = RETRY_DELAY_MS, maxRetries = MAX_RETRIES }: RetryOptions = {},
 ): DatabaseConnection => {
   attachConnectionListeners();
 
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
   let attempt = 0;
-  let resolveReady: () => void = () => {};
-  const ready = new Promise<void>((resolve) => {
+  let resolveReady: (connected: boolean) => void = () => {};
+  const ready = new Promise<boolean>((resolve) => {
     resolveReady = resolve;
   });
 
@@ -80,18 +80,25 @@ export const connectWithRetry = (
         },
       });
       logger.info({ attempt }, "Connected to MongoDB");
-      resolveReady();
+      resolveReady(true);
     } catch (error) {
       if (stopped) return;
-      const delayMs = Math.min(
-        initialDelayMs * 2 ** (attempt - 1),
-        maxDelayMs,
-      );
+
+      const retriesLeft = maxRetries - (attempt - 1);
+      if (retriesLeft <= 0) {
+        logger.error(
+          { err: error, attempt },
+          "MongoDB connection failed; giving up. API routes will answer 503 until the server is restarted",
+        );
+        resolveReady(false);
+        return;
+      }
+
       logger.error(
-        { err: error, attempt, retryInMs: delayMs },
+        { err: error, attempt, retriesLeft, retryInMs: retryDelayMs },
         "MongoDB connection failed; retrying",
       );
-      timer = setTimeout(() => void tryConnect(), delayMs);
+      timer = setTimeout(() => void tryConnect(), retryDelayMs);
     }
   };
 
@@ -102,6 +109,7 @@ export const connectWithRetry = (
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);
+      resolveReady(false);
     },
   };
 };

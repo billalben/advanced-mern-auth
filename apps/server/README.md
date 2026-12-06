@@ -12,8 +12,8 @@ process the client talks to.
 - Node.js `>=20`.
 - A reachable MongoDB instance (default URI `mongodb://127.0.0.1:27017`,
   database `authDB` — chosen by `mongoose.connect`). The server still starts
-  without it: it retries the connection in the background (2 s backoff up to
-  30 s) and `/api/auth/*` returns `503 DATABASE_UNAVAILABLE` until connected.
+  without it: it retries a failed connection 3 times, 2 minutes apart, then
+  gives up, and `/api/auth/*` returns `503 DATABASE_UNAVAILABLE` while disconnected.
 - A Resend account + API key + a verified sender address.
 
 ## Setup
@@ -54,9 +54,9 @@ any failure — there are no defaults for the security-sensitive keys.
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
 | `TRUST_PROXY` | no | `1` | Express `trust proxy` setting (`1`, `false`, `true`, `loopback`, or an IP/CIDR). |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
-| `RESEND_API_KEY` | yes | — | Required while `EMAIL_PROVIDER=resend`. |
-| `EMAIL_FROM_EMAIL` | yes | — | Must be a verified Resend sender. |
-| `EMAIL_FROM_NAME` | yes | — | Display name on outgoing mail. |
+| `RESEND_API_KEY` | no | — | Email is disabled if this or either `EMAIL_FROM_*` is missing. |
+| `EMAIL_FROM_EMAIL` | no | — | Must be a verified Resend sender. |
+| `EMAIL_FROM_NAME` | no | — | Display name on outgoing mail. |
 
 ## Architecture
 
@@ -67,7 +67,7 @@ src/
 ├── config/
 │   ├── env.schema.ts        # pure zod schema + parseEnv (testable)
 │   ├── env.ts               # dotenv + startup validation (process.exit on failure)
-│   ├── database.ts          # connectWithRetry (backoff) / disconnectDB / health (dbName "authDB")
+│   ├── database.ts          # connectWithRetry (3 retries, 2 min apart) / disconnectDB / health (dbName "authDB")
 │   └── logger.ts            # pino (pretty in dev, JSON in prod)
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
@@ -146,6 +146,10 @@ Provider-abstracted in `modules/auth/email/`. `provider.ts` switches on
 `env.EMAIL_PROVIDER`. To add another provider, implement `EmailProvider` in
 that folder and extend the `EMAIL_PROVIDER` zod enum in `config/env.ts` plus
 the switch in `provider.ts`.
+
+If email isn't configured, the server logs a warning at startup and uses
+`DisabledEmailProvider`: nothing is sent, and outside production each
+message (including codes and reset links) is logged instead.
 
 All sends are fire-and-forget via `fireAndForget(...)`
 (`shared/async/fireAndForget.ts`). Failures are logged, never thrown — request

@@ -29,7 +29,6 @@ describe("email senders", () => {
     await sendVerificationEmail("user@example.com", "123456");
 
     expect(lastMessage()).toMatchObject({
-      from: { email: "no-reply@example.com", name: "Test App" },
       to: [{ email: "user@example.com" }],
       subject: "Verify your email",
     });

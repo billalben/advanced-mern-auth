@@ -40,7 +40,21 @@ describe("parseEnv", () => {
     { label: "a missing MONGODB_URI", overrides: { MONGODB_URI: "" } },
     { label: "an invalid CLIENT_URL", overrides: { CLIENT_URL: "not-a-url" } },
     { label: "an invalid EMAIL_PROVIDER", overrides: { EMAIL_PROVIDER: "smtp" } },
+    { label: "a malformed EMAIL_FROM_EMAIL", overrides: { EMAIL_FROM_EMAIL: "not-an-email" } },
   ])("rejects $label", ({ overrides }) => {
     expect(parseEnv({ ...validEnv, ...overrides }).success).toBe(false);
+  });
+
+  it("accepts missing or blank email settings", () => {
+    const { RESEND_API_KEY: _key, ...withoutKey } = validEnv;
+    const missing = parseEnv(withoutKey);
+    const blank = parseEnv({ ...validEnv, RESEND_API_KEY: "", EMAIL_FROM_EMAIL: "  " });
+
+    if (!missing.success || !blank.success) {
+      throw new Error("Expected email settings to be optional");
+    }
+    expect(missing.data.RESEND_API_KEY).toBeUndefined();
+    expect(blank.data.RESEND_API_KEY).toBeUndefined();
+    expect(blank.data.EMAIL_FROM_EMAIL).toBeUndefined();
   });
 });

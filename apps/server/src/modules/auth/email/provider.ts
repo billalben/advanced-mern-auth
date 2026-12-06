@@ -1,10 +1,26 @@
 import { env } from "../../../config/env";
+import { logger } from "../../../config/logger";
+import { resolveEmailConfig } from "./config";
+import { DisabledEmailProvider } from "./disabled.provider";
 import { ResendProvider } from "./resend.provider";
 import type { EmailProvider } from "./types";
 
-export const emailProvider: EmailProvider =
-  env.EMAIL_PROVIDER === "resend"
-    ? new ResendProvider()
-    : (() => {
-        throw new Error(`Unsupported EMAIL_PROVIDER: ${env.EMAIL_PROVIDER}`);
-      })();
+const config = resolveEmailConfig(env);
+
+const createProvider = (): EmailProvider => {
+  if (!config.enabled) {
+    logger.warn(
+      { missing: config.missing },
+      "Email is disabled: missing settings. The app works, but no emails will be sent",
+    );
+    return new DisabledEmailProvider(env.NODE_ENV !== "production");
+  }
+
+  switch (config.provider) {
+    case "resend":
+      return new ResendProvider(config.apiKey, config.from);
+  }
+};
+
+export const isEmailEnabled = config.enabled;
+export const emailProvider: EmailProvider = createProvider();
