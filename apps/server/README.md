@@ -67,18 +67,24 @@ src/
 ├── config/
 │   ├── env.schema.ts        # pure zod schema + parseEnv (testable)
 │   ├── env.ts               # dotenv + startup validation (process.exit on failure)
-│   ├── database.ts          # connectWithRetry (3 retries, 2 min apart) / disconnectDB / health (dbName "authDB")
 │   └── logger.ts            # pino (pretty in dev, JSON in prod)
+├── container.ts             # composition root: picks the DB adapter, mailer; builds services/controllers
+├── infra/database/
+│   ├── database.ts          # Database interface (start / isConnected / healthCheck / stop)
+│   ├── mongo/               # connection.ts (connectWithRetry, 3 retries 2 min apart), user.model.ts, mongoUser.repository.ts
+│   └── memory/              # in-memory Database + UserRepository (tests, reference adapter)
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
 │   ├── auth.controllers.ts  # thin HTTP layer; sets/clears the auth cookie
-│   ├── auth.services.ts     # business logic; returns { user, token }
+│   ├── auth.services.ts     # createAuthService({ users, mailer, clientUrl }); returns { user, token }
+│   ├── auth.mailer.ts       # AuthMailer interface + default impl over email/senders.ts
+│   ├── user.entity.ts       # database-neutral User type
+│   ├── user.repository.ts   # UserRepository port + EmailTakenError
 │   ├── auth.tokens.ts       # verification code, JWT sign/verify, cookie helpers
 │   ├── auth.mappers.ts      # toPublicUser
 │   ├── auth.constants.ts    # TTLs, cookie age, bcrypt rounds
 │   ├── auth.schemas.ts      # zod request schemas
 │   ├── auth.types.ts        # PublicUser / AuthResult
-│   ├── models/user.model.ts # Mongoose User schema
 │   └── email/               # provider abstraction (Resend today)
 └── shared/
     ├── async/fireAndForget.ts # background promise + error logging
@@ -88,16 +94,28 @@ src/
 
 tests/
 ├── setup.ts                 # test env before any src import
-├── helpers/                 # memory Mongo lifecycle, fakes, email extractors
+├── helpers/                 # memory Mongo lifecycle, repository drivers, fake mailer, email extractors
 ├── unit/                    # DB-free tests
-└── integration/             # real in-memory Mongo + supertest
+└── integration/             # real in-memory Mongo + supertest; service + repository contract suites run per driver
 ```
+
+### Swapping the database
+
+The auth module only talks to `UserRepository` (`modules/auth/user.repository.ts`)
+and `Database` (`infra/database/database.ts`). To use another database:
+
+1. Add `infra/database/<driver>/` with a `Database` and a `UserRepository` implementation
+   (see `memory/` for the smallest complete example).
+2. Add it to `repositoryDrivers` in `tests/helpers/repositories.ts` and make
+   `tests/integration/userRepository.contract.test.ts` and `auth.services.test.ts` pass.
+3. Switch the `db` / `users` factories in `src/container.ts` and add its env vars to `config/env.schema.ts`.
+4. Drop `mongoSanitize` from `app.ts` and the Mongo deps if you no longer use MongoDB.
 
 ### Middleware order
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
 `mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` + `/api/health` →
-`apiLimiter` on `/api` → `requireDatabase` + `authRouter` on `/api/auth` → `notFoundHandler` →
+`apiLimiter` on `/api` → `requireDatabase` + auth router on `/api/auth` → `notFoundHandler` →
 `errorHandler`.
 
 ### Validation
@@ -121,9 +139,9 @@ Implemented in `auth.services.ts`:
 - **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
 
-The User schema is in `modules/auth/models/user.model.ts`. Public user shape
-is normalized via `toPublicUser` in `auth.mappers.ts` — never return the
-mongoose document directly.
+The Mongo schema is in `infra/database/mongo/user.model.ts`; the service only
+sees the `User` entity. Public user shape is normalized via `toPublicUser` in
+`auth.mappers.ts` — never return a `User` directly.
 
 ### JWT / cookies
 
@@ -186,6 +204,8 @@ Principles: assert observable behavior (return values, DB state, HTTP envelopes,
 - Tokens / cookies → [`src/modules/auth/auth.tokens.ts`](./src/modules/auth/auth.tokens.ts)
 - Public user mapper → [`src/modules/auth/auth.mappers.ts`](./src/modules/auth/auth.mappers.ts)
 - Schemas → [`src/modules/auth/auth.schemas.ts`](./src/modules/auth/auth.schemas.ts)
-- User model → [`src/modules/auth/models/user.model.ts`](./src/modules/auth/models/user.model.ts)
+- Composition root → [`src/container.ts`](./src/container.ts)
+- User repository port → [`src/modules/auth/user.repository.ts`](./src/modules/auth/user.repository.ts)
+- Mongo adapter → [`src/infra/database/mongo/`](./src/infra/database/mongo/)
 - Email provider → [`src/modules/auth/email/provider.ts`](./src/modules/auth/email/provider.ts)
 - Tests → [`tests/`](./tests/)

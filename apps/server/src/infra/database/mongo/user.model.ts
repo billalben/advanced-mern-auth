@@ -46,4 +46,4 @@ const userSchema = new Schema(
 export type UserAttrs = InferSchemaType<typeof userSchema>;
 export type UserDoc = HydratedDocument<UserAttrs>;
 
-export const User = model<UserAttrs>("User", userSchema);
+export const UserModel = model<UserAttrs>("User", userSchema);

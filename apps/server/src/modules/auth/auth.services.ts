@@ -1,17 +1,9 @@
 import bcrypt from "bcryptjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { env } from "../../config/env";
 import { logger } from "../../config/logger";
 import { AppError } from "../../shared/errors/AppError";
 import { fireAndForget } from "../../shared/async/fireAndForget";
 import { hashToken } from "../../shared/crypto/hashToken";
-import { User, type UserDoc } from "./models/user.model";
-import {
-  sendPasswordResetEmail,
-  sendResetSuccessEmail,
-  sendVerificationEmail,
-  sendWelcomeEmail,
-} from "./email/senders";
 import type { LoginInput, SignupInput } from "./auth.schemas";
 import type { AuthResult, PublicUser } from "./auth.types";
 import {
@@ -20,21 +12,23 @@ import {
   RESET_TOKEN_TTL_MS,
 } from "./auth.constants";
 import { createVerificationCode, signAuthToken } from "./auth.tokens";
-import { toPublicUser, type PublicUserSource } from "./auth.mappers";
+import { toPublicUser } from "./auth.mappers";
+import type { AuthMailer } from "./auth.mailer";
+import type { User } from "./user.entity";
+import { EmailTakenError, type UserRepository } from "./user.repository";
 
-const toPublic = (user: UserDoc): PublicUser =>
-  toPublicUser(user.toObject() as unknown as PublicUserSource);
+export interface AuthServiceDeps {
+  users: UserRepository;
+  mailer: AuthMailer;
+  /** Base URL of the client app, used to build password reset links. */
+  clientUrl: string;
+}
 
 const hashesMatch = (a: string, b: string): boolean => {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 };
-
-const isDuplicateKeyError = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  (error as { code?: unknown }).code === 11000;
 
 // Compared against when the email is unknown, so a missing account takes as
 // long to reject as a wrong password (prevents account discovery by timing).
@@ -45,202 +39,191 @@ const getDummyPasswordHash = (): Promise<string> =>
     BCRYPT_ROUNDS,
   ));
 
-export const signup = async (
-  input: SignupInput,
-): Promise<{ name: string; email: string }> => {
-  const { name, email, password } = input;
+const emailTaken = (): AppError =>
+  AppError.conflict("User already exists", "EMAIL_TAKEN");
 
-  const existingUser = await User.findOne({ email });
-  if (existingUser) {
-    throw AppError.conflict("User already exists", "EMAIL_TAKEN");
-  }
+const issueToken = (user: User): string =>
+  signAuthToken(user.id, user.tokenVersion);
 
-  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  const verification = createVerificationCode();
-
-  let user: UserDoc;
-  try {
-    user = await User.create({
-      name,
-      email,
-      password: hashedPassword,
-      verificationTokenHash: verification.hash,
-      verificationTokenExpiresAt: verification.expiresAt,
-      verificationAttempts: 0,
+export const createAuthService = ({
+  users,
+  mailer,
+  clientUrl,
+}: AuthServiceDeps) => {
+  /** Sends an email in the background; failures are logged, never thrown. */
+  const sendInBackground = (
+    send: Promise<void>,
+    context: Record<string, unknown>,
+    message: string,
+  ): void => {
+    fireAndForget(send, (error) => {
+      logger.error({ err: error, ...context }, message);
     });
-  } catch (error) {
-    // Two signups for the same email can both pass the check above; the
-    // unique index rejects the second one.
-    if (isDuplicateKeyError(error)) {
-      throw AppError.conflict("User already exists", "EMAIL_TAKEN");
+  };
+
+  const signup = async (
+    input: SignupInput,
+  ): Promise<{ name: string; email: string }> => {
+    const { name, email, password } = input;
+
+    if (await users.findByEmail(email)) throw emailTaken();
+
+    const verification = createVerificationCode();
+    let user: User;
+    try {
+      user = await users.create({
+        name,
+        email,
+        passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+        verificationCodeHash: verification.hash,
+        verificationCodeExpiresAt: verification.expiresAt,
+      });
+    } catch (error) {
+      if (error instanceof EmailTakenError) throw emailTaken();
+      throw error;
     }
-    throw error;
-  }
 
-  fireAndForget(
-    sendVerificationEmail(user.email, verification.code),
-    (error) => {
-      logger.error(
-        { err: error, email: user.email, userId: user._id },
-        "Background verification email failed",
-      );
-    },
-  );
-
-  return { name, email };
-};
-
-export const verifyEmail = async (
-  email: string,
-  code: string,
-): Promise<AuthResult> => {
-  // Count the attempt atomically before checking the code, so parallel
-  // guesses can't get past the attempt limit.
-  const user = await User.findOneAndUpdate(
-    {
-      email,
-      isVerified: false,
-      verificationTokenExpiresAt: { $gt: new Date() },
-    },
-    { $inc: { verificationAttempts: 1 } },
-    { new: true },
-  ).select("+verificationTokenHash");
-
-  if (!user?.verificationTokenHash) {
-    throw AppError.badRequest("Invalid or expired verification code");
-  }
-
-  if ((user.verificationAttempts ?? 0) > MAX_VERIFICATION_ATTEMPTS) {
-    throw AppError.badRequest(
-      "Too many attempts. Request a new verification code",
-      "VERIFICATION_LOCKED",
+    sendInBackground(
+      mailer.sendVerification(user.email, verification.code),
+      { email: user.email, userId: user.id },
+      "Background verification email failed",
     );
-  }
 
-  if (!hashesMatch(user.verificationTokenHash, hashToken(code))) {
-    throw AppError.badRequest("Invalid or expired verification code");
-  }
+    return { name, email };
+  };
 
-  user.isVerified = true;
-  user.verificationAttempts = 0;
-  user.verificationTokenHash = null as unknown as string;
-  user.verificationTokenExpiresAt = undefined as unknown as Date;
-  user.lastLogin = new Date();
-  await user.save();
+  const verifyEmail = async (
+    email: string,
+    code: string,
+  ): Promise<AuthResult> => {
+    // Count the attempt atomically before checking the code, so parallel
+    // guesses can't get past the attempt limit.
+    const user = await users.registerVerificationAttempt(email, new Date());
 
-  const token = signAuthToken(user._id.toString(), user.tokenVersion ?? 0);
+    if (!user?.verificationCodeHash) {
+      throw AppError.badRequest("Invalid or expired verification code");
+    }
 
-  fireAndForget(sendWelcomeEmail(user.email, user.name), (error) => {
-    logger.error(
-      { err: error, email: user.email, userId: user._id },
+    if (user.verificationAttempts > MAX_VERIFICATION_ATTEMPTS) {
+      throw AppError.badRequest(
+        "Too many attempts. Request a new verification code",
+        "VERIFICATION_LOCKED",
+      );
+    }
+
+    if (!hashesMatch(user.verificationCodeHash, hashToken(code))) {
+      throw AppError.badRequest("Invalid or expired verification code");
+    }
+
+    const verified = await users.markVerified(user.id, new Date());
+    if (!verified) {
+      throw AppError.badRequest("Invalid or expired verification code");
+    }
+
+    sendInBackground(
+      mailer.sendWelcome(verified.email, verified.name),
+      { email: verified.email, userId: verified.id },
       "Background welcome email failed",
     );
-  });
 
-  return { user: toPublic(user), token };
-};
+    return { user: toPublicUser(verified), token: issueToken(verified) };
+  };
 
-export const resendVerification = async (email: string): Promise<void> => {
-  const user = await User.findOne({ email });
-  if (!user || user.isVerified) return;
+  const resendVerification = async (email: string): Promise<void> => {
+    const user = await users.findByEmail(email);
+    if (!user || user.isVerified) return;
 
-  const verification = createVerificationCode();
-  user.verificationTokenHash = verification.hash;
-  user.verificationTokenExpiresAt = verification.expiresAt;
-  user.verificationAttempts = 0;
-  await user.save();
+    const verification = createVerificationCode();
+    await users.setVerificationCode(user.id, {
+      hash: verification.hash,
+      expiresAt: verification.expiresAt,
+    });
 
-  fireAndForget(
-    sendVerificationEmail(user.email, verification.code),
-    (error) => {
-      logger.error(
-        { err: error, email: user.email, userId: user._id },
-        "Background verification email failed",
-      );
-    },
-  );
-};
-
-export const login = async (input: LoginInput): Promise<AuthResult> => {
-  const { email, password } = input;
-
-  const user = await User.findOne({ email });
-  const passwordHash = user?.password ?? (await getDummyPasswordHash());
-  const ok = await bcrypt.compare(password, passwordHash);
-
-  if (!user || !ok) {
-    throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
-  }
-
-  if (!user.isVerified) {
-    throw AppError.forbidden(
-      "Please verify your email before logging in",
-      "EMAIL_NOT_VERIFIED",
+    sendInBackground(
+      mailer.sendVerification(user.email, verification.code),
+      { email: user.email, userId: user.id },
+      "Background verification email failed",
     );
-  }
+  };
 
-  const token = signAuthToken(user._id.toString(), user.tokenVersion ?? 0);
+  const login = async (input: LoginInput): Promise<AuthResult> => {
+    const { email, password } = input;
 
-  user.lastLogin = new Date();
-  await user.save();
+    const user = await users.findByEmail(email);
+    const passwordHash = user?.passwordHash ?? (await getDummyPasswordHash());
+    const ok = await bcrypt.compare(password, passwordHash);
 
-  return { user: toPublic(user), token };
-};
+    if (!user || !ok) {
+      throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
+    }
 
-export const forgotPassword = async (email: string): Promise<void> => {
-  const user = await User.findOne({ email });
-  if (!user) return;
-
-  const resetToken = randomBytes(32).toString("base64url");
-  const resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
-
-  user.resetPasswordTokenHash = hashToken(resetToken);
-  user.resetPasswordExpiresAt = resetTokenExpiresAt;
-  await user.save();
-
-  const resetURL = `${env.CLIENT_URL}/reset-password/${resetToken}`;
-  fireAndForget(
-    sendPasswordResetEmail(user.email, resetURL),
-    (error) => {
-      logger.error(
-        { err: error, email: user.email },
-        "Background password reset email failed",
+    if (!user.isVerified) {
+      throw AppError.forbidden(
+        "Please verify your email before logging in",
+        "EMAIL_NOT_VERIFIED",
       );
-    },
-  );
-};
+    }
 
-export const resetPassword = async (
-  token: string,
-  password: string,
-): Promise<void> => {
-  const user = await User.findOne({
-    resetPasswordTokenHash: hashToken(token),
-    resetPasswordExpiresAt: { $gt: new Date() },
-  });
+    const updated = (await users.recordLogin(user.id, new Date())) ?? user;
+    return { user: toPublicUser(updated), token: issueToken(updated) };
+  };
 
-  if (!user) throw AppError.badRequest("Invalid or expired reset token");
+  const forgotPassword = async (email: string): Promise<void> => {
+    const user = await users.findByEmail(email);
+    if (!user) return;
 
-  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  user.password = hashedPassword;
-  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
-  user.resetPasswordTokenHash = null as unknown as string;
-  user.resetPasswordExpiresAt = undefined as unknown as Date;
-  await user.save();
+    const resetToken = randomBytes(32).toString("base64url");
+    await users.setResetToken(user.id, {
+      hash: hashToken(resetToken),
+      expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+    });
 
-  fireAndForget(sendResetSuccessEmail(user.email), (error) => {
-    logger.error(
-      { err: error, email: user.email },
+    const resetURL = `${clientUrl}/reset-password/${resetToken}`;
+    sendInBackground(
+      mailer.sendPasswordReset(user.email, resetURL),
+      { email: user.email },
+      "Background password reset email failed",
+    );
+  };
+
+  const resetPassword = async (
+    token: string,
+    password: string,
+  ): Promise<void> => {
+    const tokenHash = hashToken(token);
+    const user = await users.findByValidResetToken(tokenHash, new Date());
+    if (!user) throw AppError.badRequest("Invalid or expired reset token");
+
+    const updated = await users.completePasswordReset(
+      user.id,
+      tokenHash,
+      await bcrypt.hash(password, BCRYPT_ROUNDS),
+    );
+    // Another request used the same token first.
+    if (!updated) throw AppError.badRequest("Invalid or expired reset token");
+
+    sendInBackground(
+      mailer.sendResetSuccess(updated.email),
+      { email: updated.email },
       "Background reset success email failed",
     );
-  });
+  };
+
+  const checkAuth = async (userId: string): Promise<{ user: PublicUser }> => {
+    const user = await users.findById(userId);
+    if (!user) throw AppError.unauthorized("User not found");
+    return { user: toPublicUser(user) };
+  };
+
+  return {
+    signup,
+    verifyEmail,
+    resendVerification,
+    login,
+    forgotPassword,
+    resetPassword,
+    checkAuth,
+  };
 };
 
-export const checkAuth = async (
-  userId: string,
-): Promise<{ user: PublicUser }> => {
-  const user = await User.findById(userId).select("-password");
-  if (!user) throw AppError.unauthorized("User not found");
-
-  return { user: toPublic(user) };
-};
+export type AuthService = ReturnType<typeof createAuthService>;

@@ -1,5 +1,4 @@
 import bcrypt from "bcryptjs";
-import { Types } from "mongoose";
 import {
   afterAll,
   beforeAll,
@@ -7,31 +6,26 @@ import {
   describe,
   expect,
   it,
-  vi,
 } from "vitest";
-
-vi.mock("../../src/modules/auth/email/senders", () => ({
-  sendVerificationEmail: vi.fn().mockResolvedValue(undefined),
-  sendWelcomeEmail: vi.fn().mockResolvedValue(undefined),
-  sendPasswordResetEmail: vi.fn().mockResolvedValue(undefined),
-  sendResetSuccessEmail: vi.fn().mockResolvedValue(undefined),
-}));
-
 import {
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
-import * as authService from "../../src/modules/auth/auth.services";
+import {
+  createAuthService,
+  type AuthService,
+} from "../../src/modules/auth/auth.services";
 import { verifyAuthToken } from "../../src/modules/auth/auth.tokens";
-import * as senders from "../../src/modules/auth/email/senders";
-import { User } from "../../src/modules/auth/models/user.model";
+import type { UserRepository } from "../../src/modules/auth/user.repository";
 import { hashToken } from "../../src/shared/crypto/hashToken";
-import { resetTestDb, startTestDb, stopTestDb } from "../helpers/db";
 import { lastResetToken, lastVerificationCode } from "../helpers/email";
+import { createFakeMailer } from "../helpers/mailer";
+import { repositoryDrivers } from "../helpers/repositories";
 
 const PASSWORD = "Password1!";
 const NEW_PASSWORD = "NewPassword2@";
+const CLIENT_URL = "http://localhost:5173";
 
 const signupInput = {
   name: "Test User",
@@ -39,394 +33,407 @@ const signupInput = {
   password: PASSWORD,
 };
 
-const findUser = () =>
-  User.findOne({ email: signupInput.email }).select(
-    "+verificationTokenHash +resetPasswordTokenHash",
-  );
+// The service is database-agnostic, so the same behavior is checked against
+// every repository implementation.
+describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
+  let users: UserRepository;
+  let mailer: ReturnType<typeof createFakeMailer>;
+  let authService: AuthService;
 
-const createVerifiedUser = async () => {
-  const password = await bcrypt.hash(PASSWORD, 4);
-  return User.create({
-    name: signupInput.name,
-    email: signupInput.email,
-    password,
-    isVerified: true,
-  });
-};
+  const findUser = () => users.findByEmail(signupInput.email);
 
-beforeAll(startTestDb);
-
-beforeEach(async () => {
-  await resetTestDb();
-  vi.clearAllMocks();
-});
-
-afterAll(stopTestDb);
-
-describe("signup", () => {
-  it("creates an unverified user with a hashed password and hashed code", async () => {
-    const before = Date.now();
-    const result = await authService.signup(signupInput);
-
-    expect(result).toEqual({
+  const createUnverifiedUser = async (code: { hash: string; expiresAt: Date }) =>
+    users.create({
       name: signupInput.name,
       email: signupInput.email,
+      passwordHash: await bcrypt.hash(PASSWORD, 4),
+      verificationCodeHash: code.hash,
+      verificationCodeExpiresAt: code.expiresAt,
     });
 
-    const user = await findUser();
-    expect(user).not.toBeNull();
-    expect(user?.isVerified).toBe(false);
-    expect(user?.password).not.toBe(PASSWORD);
-    expect(await bcrypt.compare(PASSWORD, user?.password ?? "")).toBe(true);
+  const createVerifiedUser = async () => {
+    const user = await createUnverifiedUser({
+      hash: hashToken("unused"),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const verified = await users.markVerified(user.id, new Date(0));
+    if (!verified) throw new Error("Failed to seed verified user");
+    return verified;
+  };
 
-    const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-    expect(code).toMatch(/^\d{6}$/);
-    expect(user?.verificationTokenHash).toBe(hashToken(code));
-    expect(user?.verificationTokenHash).not.toBe(code);
-    expect(user?.verificationTokenExpiresAt?.getTime()).toBeGreaterThanOrEqual(
-      before + VERIFICATION_TOKEN_TTL_MS - 1_000,
-    );
-    expect(senders.sendVerificationEmail).toHaveBeenCalledWith(
-      signupInput.email,
-      code,
-    );
+  beforeAll(driver.setup);
+
+  beforeEach(async () => {
+    users = await driver.fresh();
+    mailer = createFakeMailer();
+    authService = createAuthService({ users, mailer, clientUrl: CLIENT_URL });
   });
 
-  it("rejects a duplicate email without sending another email", async () => {
-    await authService.signup(signupInput);
+  afterAll(driver.teardown);
 
-    await expect(authService.signup(signupInput)).rejects.toMatchObject({
-      statusCode: 409,
-      code: "EMAIL_TAKEN",
-    });
-    expect(senders.sendVerificationEmail).toHaveBeenCalledTimes(1);
-  });
+  describe("signup", () => {
+    it("creates an unverified user with a hashed password and hashed code", async () => {
+      const before = Date.now();
+      const result = await authService.signup(signupInput);
 
-  it("returns EMAIL_TAKEN for one of two simultaneous signups with the same email", async () => {
-    const results = await Promise.allSettled([
-      authService.signup(signupInput),
-      authService.signup(signupInput),
-    ]);
+      expect(result).toEqual({
+        name: signupInput.name,
+        email: signupInput.email,
+      });
 
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    const rejected = results.find((r) => r.status === "rejected");
-    expect(rejected?.reason).toMatchObject({
-      statusCode: 409,
-      code: "EMAIL_TAKEN",
-    });
-    expect(await User.countDocuments({ email: signupInput.email })).toBe(1);
-  });
-});
+      const user = await findUser();
+      expect(user).not.toBeNull();
+      expect(user?.isVerified).toBe(false);
+      expect(user?.passwordHash).not.toBe(PASSWORD);
+      expect(await bcrypt.compare(PASSWORD, user?.passwordHash ?? "")).toBe(
+        true,
+      );
 
-describe("verifyEmail", () => {
-  it("verifies the user, clears the code, and issues a token", async () => {
-    await authService.signup(signupInput);
-    const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-    const before = Date.now();
-
-    const result = await authService.verifyEmail(signupInput.email, code);
-
-    expect(result.user).toMatchObject({
-      email: signupInput.email,
-      isVerified: true,
-    });
-    expect(result.user).not.toHaveProperty("password");
-    expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
-    expect(verifyAuthToken(result.token)).toMatchObject({
-      userId: result.user.id,
-      ver: 0,
+      const code = lastVerificationCode(mailer.sendVerification);
+      expect(code).toMatch(/^\d{6}$/);
+      expect(user?.verificationCodeHash).toBe(hashToken(code));
+      expect(user?.verificationCodeHash).not.toBe(code);
+      expect(
+        user?.verificationCodeExpiresAt?.getTime(),
+      ).toBeGreaterThanOrEqual(before + VERIFICATION_TOKEN_TTL_MS - 1_000);
+      expect(mailer.sendVerification).toHaveBeenCalledWith(
+        signupInput.email,
+        code,
+      );
     });
 
-    const user = await findUser();
-    expect(user?.isVerified).toBe(true);
-    expect(user?.verificationTokenHash).toBeNull();
-    expect(user?.verificationTokenExpiresAt).toBeUndefined();
-    expect(senders.sendWelcomeEmail).toHaveBeenCalledWith(
-      signupInput.email,
-      signupInput.name,
-    );
-  });
+    it("rejects a duplicate email without sending another email", async () => {
+      await authService.signup(signupInput);
 
-  it("rejects an unknown code without issuing a token or welcome email", async () => {
-    await authService.signup(signupInput);
-
-    await expect(authService.verifyEmail(signupInput.email, "000000")).rejects.toMatchObject({
-      statusCode: 400,
-    });
-    expect(senders.sendWelcomeEmail).not.toHaveBeenCalled();
-  });
-
-  it("rejects an expired code", async () => {
-    await User.create({
-      name: signupInput.name,
-      email: signupInput.email,
-      password: await bcrypt.hash(PASSWORD, 4),
-      verificationTokenHash: hashToken("123456"),
-      verificationTokenExpiresAt: new Date(Date.now() - 1_000),
+      await expect(authService.signup(signupInput)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "EMAIL_TAKEN",
+      });
+      expect(mailer.sendVerification).toHaveBeenCalledTimes(1);
     });
 
-    await expect(authService.verifyEmail(signupInput.email, "123456")).rejects.toMatchObject({
-      statusCode: 400,
+    it("returns EMAIL_TAKEN for one of two simultaneous signups with the same email", async () => {
+      const results = await Promise.allSettled([
+        authService.signup(signupInput),
+        authService.signup(signupInput),
+      ]);
+
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const rejected = results.find((r) => r.status === "rejected");
+      expect(rejected?.reason).toMatchObject({
+        statusCode: 409,
+        code: "EMAIL_TAKEN",
+      });
     });
   });
 
-  it("rejects a code that was already used", async () => {
-    await authService.signup(signupInput);
-    const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
+  describe("verifyEmail", () => {
+    it("verifies the user, clears the code, and issues a token", async () => {
+      await authService.signup(signupInput);
+      const code = lastVerificationCode(mailer.sendVerification);
+      const before = Date.now();
 
-    await authService.verifyEmail(signupInput.email, code);
+      const result = await authService.verifyEmail(signupInput.email, code);
 
-    await expect(authService.verifyEmail(signupInput.email, code)).rejects.toMatchObject({
-      statusCode: 400,
+      expect(result.user).toMatchObject({
+        email: signupInput.email,
+        isVerified: true,
+      });
+      expect(result.user).not.toHaveProperty("passwordHash");
+      expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+      expect(verifyAuthToken(result.token)).toMatchObject({
+        userId: result.user.id,
+        ver: 0,
+      });
+
+      const user = await findUser();
+      expect(user?.isVerified).toBe(true);
+      expect(user?.verificationCodeHash).toBeNull();
+      expect(user?.verificationCodeExpiresAt).toBeNull();
+      expect(mailer.sendWelcome).toHaveBeenCalledWith(
+        signupInput.email,
+        signupInput.name,
+      );
     });
-  });
 
-  it("rejects another account's valid code", async () => {
-    await authService.signup(signupInput);
-    const victimCode = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-    await authService.signup({
-      ...signupInput,
-      email: "attacker@example.com",
-    });
+    it("rejects an unknown code without issuing a token or welcome email", async () => {
+      await authService.signup(signupInput);
 
-    await expect(
-      authService.verifyEmail("attacker@example.com", victimCode),
-    ).rejects.toMatchObject({ statusCode: 400 });
-
-    const victim = await findUser();
-    expect(victim?.isVerified).toBe(false);
-  });
-
-  it("locks the code after too many wrong attempts until a new code is sent", async () => {
-    await authService.signup(signupInput);
-    const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-    const wrongCode = code === "000000" ? "111111" : "000000";
-
-    for (let attempt = 0; attempt < MAX_VERIFICATION_ATTEMPTS; attempt++) {
       await expect(
-        authService.verifyEmail(signupInput.email, wrongCode),
+        authService.verifyEmail(signupInput.email, "000000"),
       ).rejects.toMatchObject({ statusCode: 400 });
-    }
-
-    await expect(
-      authService.verifyEmail(signupInput.email, code),
-    ).rejects.toMatchObject({ statusCode: 400, code: "VERIFICATION_LOCKED" });
-    expect((await findUser())?.isVerified).toBe(false);
-
-    await authService.resendVerification(signupInput.email);
-    const freshCode = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-
-    const result = await authService.verifyEmail(signupInput.email, freshCode);
-    expect(result.user.isVerified).toBe(true);
-  });
-});
-
-describe("resendVerification", () => {
-  it("issues a fresh code for an unverified account", async () => {
-    await authService.signup(signupInput);
-    await authService.resendVerification(signupInput.email);
-
-    const secondCode = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
-    );
-    const user = await findUser();
-
-    expect(senders.sendVerificationEmail).toHaveBeenCalledTimes(2);
-    expect(user?.verificationTokenHash).toBe(hashToken(secondCode));
-    expect(user?.verificationTokenExpiresAt?.getTime()).toBeGreaterThan(
-      Date.now(),
-    );
-  });
-
-  it("does nothing for an unknown email", async () => {
-    await authService.resendVerification("nobody@example.com");
-
-    expect(senders.sendVerificationEmail).not.toHaveBeenCalled();
-  });
-
-  it("does nothing for an already verified account", async () => {
-    await createVerifiedUser();
-
-    await authService.resendVerification(signupInput.email);
-
-    expect(senders.sendVerificationEmail).not.toHaveBeenCalled();
-  });
-});
-
-describe("login", () => {
-  it("returns a public user and a token for valid credentials", async () => {
-    const user = await createVerifiedUser();
-    const before = Date.now();
-
-    const result = await authService.login({
-      email: signupInput.email,
-      password: PASSWORD,
+      expect(mailer.sendWelcome).not.toHaveBeenCalled();
     });
 
-    expect(result.user).toMatchObject({
-      id: user._id.toString(),
-      email: signupInput.email,
-      isVerified: true,
-    });
-    expect(result.user).not.toHaveProperty("password");
-    expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
-    expect(verifyAuthToken(result.token)).toMatchObject({
-      userId: user._id.toString(),
-      ver: 0,
+    it("rejects an expired code", async () => {
+      await createUnverifiedUser({
+        hash: hashToken("123456"),
+        expiresAt: new Date(Date.now() - 1_000),
+      });
+
+      await expect(
+        authService.verifyEmail(signupInput.email, "123456"),
+      ).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    const updated = await User.findById(user._id);
-    expect(updated?.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
-  });
+    it("rejects a code that was already used", async () => {
+      await authService.signup(signupInput);
+      const code = lastVerificationCode(mailer.sendVerification);
 
-  it("rejects an unknown email with the same message as a wrong password", async () => {
-    await expect(
-      authService.login({
-        email: "nobody@example.com",
-        password: PASSWORD,
-      }),
-    ).rejects.toMatchObject({
-      statusCode: 401,
-      message: "Invalid credentials",
-      code: "INVALID_CREDENTIALS",
+      await authService.verifyEmail(signupInput.email, code);
+
+      await expect(
+        authService.verifyEmail(signupInput.email, code),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("rejects another account's valid code", async () => {
+      await authService.signup(signupInput);
+      const victimCode = lastVerificationCode(mailer.sendVerification);
+      await authService.signup({
+        ...signupInput,
+        email: "attacker@example.com",
+      });
+
+      await expect(
+        authService.verifyEmail("attacker@example.com", victimCode),
+      ).rejects.toMatchObject({ statusCode: 400 });
+
+      const victim = await findUser();
+      expect(victim?.isVerified).toBe(false);
+    });
+
+    it("locks the code after too many wrong attempts until a new code is sent", async () => {
+      await authService.signup(signupInput);
+      const code = lastVerificationCode(mailer.sendVerification);
+      const wrongCode = code === "000000" ? "111111" : "000000";
+
+      for (let attempt = 0; attempt < MAX_VERIFICATION_ATTEMPTS; attempt++) {
+        await expect(
+          authService.verifyEmail(signupInput.email, wrongCode),
+        ).rejects.toMatchObject({ statusCode: 400 });
+      }
+
+      await expect(
+        authService.verifyEmail(signupInput.email, code),
+      ).rejects.toMatchObject({ statusCode: 400, code: "VERIFICATION_LOCKED" });
+      expect((await findUser())?.isVerified).toBe(false);
+
+      await authService.resendVerification(signupInput.email);
+      const freshCode = lastVerificationCode(mailer.sendVerification);
+
+      const result = await authService.verifyEmail(
+        signupInput.email,
+        freshCode,
+      );
+      expect(result.user.isVerified).toBe(true);
     });
   });
 
-  it("rejects a wrong password", async () => {
-    await createVerifiedUser();
+  describe("resendVerification", () => {
+    it("issues a fresh code for an unverified account", async () => {
+      await authService.signup(signupInput);
+      await authService.resendVerification(signupInput.email);
 
-    await expect(
-      authService.login({
-        email: signupInput.email,
-        password: "Wrong1!",
-      }),
-    ).rejects.toMatchObject({
-      statusCode: 401,
-      message: "Invalid credentials",
+      const secondCode = lastVerificationCode(mailer.sendVerification);
+      const user = await findUser();
+
+      expect(mailer.sendVerification).toHaveBeenCalledTimes(2);
+      expect(user?.verificationCodeHash).toBe(hashToken(secondCode));
+      expect(user?.verificationCodeExpiresAt?.getTime()).toBeGreaterThan(
+        Date.now(),
+      );
+    });
+
+    it("does nothing for an unknown email", async () => {
+      await authService.resendVerification("nobody@example.com");
+
+      expect(mailer.sendVerification).not.toHaveBeenCalled();
+    });
+
+    it("does nothing for an already verified account", async () => {
+      await createVerifiedUser();
+
+      await authService.resendVerification(signupInput.email);
+
+      expect(mailer.sendVerification).not.toHaveBeenCalled();
     });
   });
 
-  it("rejects an unverified account with EMAIL_NOT_VERIFIED", async () => {
-    await authService.signup(signupInput);
+  describe("login", () => {
+    it("returns a public user and a token for valid credentials", async () => {
+      const user = await createVerifiedUser();
+      const before = Date.now();
 
-    await expect(
-      authService.login({
+      const result = await authService.login({
         email: signupInput.email,
         password: PASSWORD,
-      }),
-    ).rejects.toMatchObject({
-      statusCode: 403,
-      code: "EMAIL_NOT_VERIFIED",
+      });
+
+      expect(result.user).toMatchObject({
+        id: user.id,
+        email: signupInput.email,
+        isVerified: true,
+      });
+      expect(result.user).not.toHaveProperty("passwordHash");
+      expect(result.user.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+      expect(verifyAuthToken(result.token)).toMatchObject({
+        userId: user.id,
+        ver: 0,
+      });
+
+      const updated = await users.findById(user.id);
+      expect(updated?.lastLogin.getTime()).toBeGreaterThanOrEqual(before);
+    });
+
+    it("rejects an unknown email with the same message as a wrong password", async () => {
+      await expect(
+        authService.login({
+          email: "nobody@example.com",
+          password: PASSWORD,
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 401,
+        message: "Invalid credentials",
+        code: "INVALID_CREDENTIALS",
+      });
+    });
+
+    it("rejects a wrong password", async () => {
+      await createVerifiedUser();
+
+      await expect(
+        authService.login({
+          email: signupInput.email,
+          password: "Wrong1!",
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 401,
+        message: "Invalid credentials",
+      });
+    });
+
+    it("rejects an unverified account with EMAIL_NOT_VERIFIED", async () => {
+      await authService.signup(signupInput);
+
+      await expect(
+        authService.login({
+          email: signupInput.email,
+          password: PASSWORD,
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: "EMAIL_NOT_VERIFIED",
+      });
     });
   });
-});
 
-describe("password reset", () => {
-  it("stores only the hash of the reset token and emails the URL", async () => {
-    await createVerifiedUser();
-    const before = Date.now();
+  describe("password reset", () => {
+    it("stores only the hash of the reset token and emails the URL", async () => {
+      await createVerifiedUser();
+      const before = Date.now();
 
-    await authService.forgotPassword(signupInput.email);
+      await authService.forgotPassword(signupInput.email);
 
-    const resetToken = lastResetToken(
-      vi.mocked(senders.sendPasswordResetEmail),
-    );
-    const stored = await findUser();
+      const resetToken = lastResetToken(mailer.sendPasswordReset);
+      const stored = await findUser();
 
-    expect(stored?.resetPasswordTokenHash).toBe(hashToken(resetToken));
-    expect(stored?.resetPasswordTokenHash).not.toBe(resetToken);
-    expect(stored?.resetPasswordExpiresAt?.getTime()).toBeGreaterThanOrEqual(
-      before + RESET_TOKEN_TTL_MS - 1_000,
-    );
-    expect(senders.sendPasswordResetEmail).toHaveBeenCalledWith(
-      signupInput.email,
-      `http://localhost:5173/reset-password/${resetToken}`,
-    );
-  });
-
-  it("does not reveal whether an account exists", async () => {
-    await expect(
-      authService.forgotPassword("nobody@example.com"),
-    ).resolves.toBeUndefined();
-    expect(senders.sendPasswordResetEmail).not.toHaveBeenCalled();
-  });
-
-  it("changes the password, bumps the token version, clears the token, and is single-use", async () => {
-    await createVerifiedUser();
-    await authService.forgotPassword(signupInput.email);
-    const resetToken = lastResetToken(
-      vi.mocked(senders.sendPasswordResetEmail),
-    );
-
-    await authService.resetPassword(resetToken, NEW_PASSWORD);
-
-    const updated = await findUser();
-    expect(await bcrypt.compare(NEW_PASSWORD, updated?.password ?? "")).toBe(
-      true,
-    );
-    expect(await bcrypt.compare(PASSWORD, updated?.password ?? "")).toBe(false);
-    expect(updated?.tokenVersion).toBe(1);
-    expect(updated?.resetPasswordTokenHash).toBeNull();
-    expect(updated?.resetPasswordExpiresAt).toBeUndefined();
-    expect(senders.sendResetSuccessEmail).toHaveBeenCalledWith(
-      signupInput.email,
-    );
-
-    await expect(
-      authService.resetPassword(resetToken, "Another1!"),
-    ).rejects.toMatchObject({ statusCode: 400 });
-  });
-
-  it("rejects an expired reset token", async () => {
-    const user = await createVerifiedUser();
-    const resetToken = "expired-token";
-    user.resetPasswordTokenHash = hashToken(resetToken);
-    user.resetPasswordExpiresAt = new Date(Date.now() - 1_000);
-    await user.save();
-
-    await expect(
-      authService.resetPassword(resetToken, NEW_PASSWORD),
-    ).rejects.toMatchObject({ statusCode: 400 });
-  });
-
-  it("rejects an unknown reset token", async () => {
-    await expect(
-      authService.resetPassword("unknown-token", NEW_PASSWORD),
-    ).rejects.toMatchObject({ statusCode: 400 });
-  });
-});
-
-describe("checkAuth", () => {
-  it("returns the public user without secrets", async () => {
-    const user = await createVerifiedUser();
-
-    const result = await authService.checkAuth(user._id.toString());
-
-    expect(result.user).toMatchObject({
-      id: user._id.toString(),
-      email: signupInput.email,
-      isVerified: true,
+      expect(stored?.resetTokenHash).toBe(hashToken(resetToken));
+      expect(stored?.resetTokenHash).not.toBe(resetToken);
+      expect(stored?.resetTokenExpiresAt?.getTime()).toBeGreaterThanOrEqual(
+        before + RESET_TOKEN_TTL_MS - 1_000,
+      );
+      expect(mailer.sendPasswordReset).toHaveBeenCalledWith(
+        signupInput.email,
+        `${CLIENT_URL}/reset-password/${resetToken}`,
+      );
     });
-    expect(result.user).not.toHaveProperty("password");
-    expect(result.user).not.toHaveProperty("resetPasswordTokenHash");
-    expect(result.user).not.toHaveProperty("verificationTokenHash");
+
+    it("does not reveal whether an account exists", async () => {
+      await expect(
+        authService.forgotPassword("nobody@example.com"),
+      ).resolves.toBeUndefined();
+      expect(mailer.sendPasswordReset).not.toHaveBeenCalled();
+    });
+
+    it("changes the password, bumps the token version, clears the token, and is single-use", async () => {
+      await createVerifiedUser();
+      await authService.forgotPassword(signupInput.email);
+      const resetToken = lastResetToken(mailer.sendPasswordReset);
+
+      await authService.resetPassword(resetToken, NEW_PASSWORD);
+
+      const updated = await findUser();
+      expect(
+        await bcrypt.compare(NEW_PASSWORD, updated?.passwordHash ?? ""),
+      ).toBe(true);
+      expect(await bcrypt.compare(PASSWORD, updated?.passwordHash ?? "")).toBe(
+        false,
+      );
+      expect(updated?.tokenVersion).toBe(1);
+      expect(updated?.resetTokenHash).toBeNull();
+      expect(updated?.resetTokenExpiresAt).toBeNull();
+      expect(mailer.sendResetSuccess).toHaveBeenCalledWith(signupInput.email);
+
+      await expect(
+        authService.resetPassword(resetToken, "Another1!"),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("accepts only one of two simultaneous resets with the same token", async () => {
+      await createVerifiedUser();
+      await authService.forgotPassword(signupInput.email);
+      const resetToken = lastResetToken(mailer.sendPasswordReset);
+
+      const results = await Promise.allSettled([
+        authService.resetPassword(resetToken, NEW_PASSWORD),
+        authService.resetPassword(resetToken, "Another1!"),
+      ]);
+
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect((await findUser())?.tokenVersion).toBe(1);
+    });
+
+    it("rejects an expired reset token", async () => {
+      const user = await createVerifiedUser();
+      const resetToken = "expired-token";
+      await users.setResetToken(user.id, {
+        hash: hashToken(resetToken),
+        expiresAt: new Date(Date.now() - 1_000),
+      });
+
+      await expect(
+        authService.resetPassword(resetToken, NEW_PASSWORD),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("rejects an unknown reset token", async () => {
+      await expect(
+        authService.resetPassword("unknown-token", NEW_PASSWORD),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
   });
 
-  it("rejects a missing user", async () => {
-    await expect(
-      authService.checkAuth(new Types.ObjectId().toString()),
-    ).rejects.toMatchObject({ statusCode: 401 });
+  describe("checkAuth", () => {
+    it("returns the public user without secrets", async () => {
+      const user = await createVerifiedUser();
+
+      const result = await authService.checkAuth(user.id);
+
+      expect(result.user).toEqual({
+        id: user.id,
+        email: signupInput.email,
+        name: signupInput.name,
+        isVerified: true,
+        createdAt: user.createdAt,
+        lastLogin: user.lastLogin,
+      });
+    });
+
+    it("rejects a missing user", async () => {
+      await expect(
+        authService.checkAuth("000000000000000000000000"),
+      ).rejects.toMatchObject({ statusCode: 401 });
+    });
   });
 });

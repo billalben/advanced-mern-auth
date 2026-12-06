@@ -1,16 +1,11 @@
 import type { PublicUser } from "./auth.types";
+import type { User } from "./user.entity";
 
-export interface PublicUserSource {
-  _id: { toString: () => string };
-  email: string;
-  name: string;
-  isVerified: boolean;
-  createdAt: Date;
-  lastLogin: Date;
-}
-
-export const toPublicUser = (user: PublicUserSource): PublicUser => ({
-  id: user._id.toString(),
+/** The only user shape that leaves the server. Never return `User` directly. */
+export const toPublicUser = (
+  user: Pick<User, "id" | "email" | "name" | "isVerified" | "createdAt" | "lastLogin">,
+): PublicUser => ({
+  id: user.id,
   email: user.email,
   name: user.name,
   isVerified: user.isVerified,

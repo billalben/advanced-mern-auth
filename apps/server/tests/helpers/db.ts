@@ -1,13 +1,13 @@
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
-import { User } from "../../src/modules/auth/models/user.model";
+import { UserModel } from "../../src/infra/database/mongo/user.model";
 
 let mongod: MongoMemoryServer | undefined;
 
 export const startTestDb = async (): Promise<void> => {
   mongod = await MongoMemoryServer.create();
   await mongoose.connect(mongod.getUri(), { dbName: "auth_test" });
-  await User.init();
+  await UserModel.init();
 };
 
 export const resetTestDb = async (): Promise<void> => {

@@ -42,11 +42,16 @@ apps/
 The server is the only API surface — the client is a pure SPA. See each app's
 README for details.
 
+The server is database-agnostic: auth logic depends on a `UserRepository`
+interface, and `apps/server/src/container.ts` picks the implementation
+(MongoDB today, plus an in-memory one for tests). See
+[Swapping the database](./apps/server/README.md#swapping-the-database).
+
 ## Prerequisites
 
 - **Node.js** `>=20` (pinned via `engines` in the root `package.json`).
 - **pnpm** `9.15.0` — install with `npm i -g pnpm@9.15.0` or `corepack enable && corepack prepare pnpm@9.15.0 --activate`.
-- **MongoDB** reachable at the URI you put in `apps/server/.env` (default `mongodb://127.0.0.1:27017`). The server connects with `dbName: "authDB"`. No `docker-compose` is shipped — run your own `mongod`.
+- **MongoDB** reachable at the URI you put in `apps/server/.env` (default `mongodb://127.0.0.1:27017`). The server connects with `dbName` from `MONGODB_DB_NAME` (default `authDB`). No `docker-compose` is shipped — run your own `mongod`.
 - **Resend** account + API key + a verified sender (set `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`). Optional: without them the app runs with email disabled, and in development the codes and reset links are printed in the server log.
 
 ## Quickstart

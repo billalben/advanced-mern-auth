@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
-import { logger } from "./logger";
+import { logger } from "../../../config/logger";
+import type { Database } from "../database";
 
+const DEFAULT_DB_NAME = "authDB";
 const RETRY_DELAY_MS = 2 * 60_000; // 2 minutes between attempts
 const MAX_RETRIES = 3; // after the first attempt; then give up
 // Fail each attempt quickly instead of the driver's 30s default, so retries
@@ -42,6 +44,7 @@ export interface DatabaseConnection {
 }
 
 interface RetryOptions {
+  dbName?: string;
   retryDelayMs?: number;
   maxRetries?: number;
 }
@@ -53,7 +56,11 @@ interface RetryOptions {
  */
 export const connectWithRetry = (
   connectionURI: string,
-  { retryDelayMs = RETRY_DELAY_MS, maxRetries = MAX_RETRIES }: RetryOptions = {},
+  {
+    dbName = DEFAULT_DB_NAME,
+    retryDelayMs = RETRY_DELAY_MS,
+    maxRetries = MAX_RETRIES,
+  }: RetryOptions = {},
 ): DatabaseConnection => {
   attachConnectionListeners();
 
@@ -71,7 +78,7 @@ export const connectWithRetry = (
 
     try {
       await mongoose.connect(connectionURI, {
-        dbName: "authDB",
+        dbName,
         serverSelectionTimeoutMS: SERVER_SELECTION_TIMEOUT_MS,
         serverApi: {
           version: "1",
@@ -137,4 +144,49 @@ export const checkDatabaseHealth = async (): Promise<boolean> => {
     logger.warn({ err: error }, "MongoDB health check failed");
     return false;
   }
+};
+
+const CONNECTIVITY_ERROR_NAMES = new Set([
+  "MongooseServerSelectionError",
+  "MongoServerSelectionError",
+  "MongoNetworkError",
+  "MongoNetworkTimeoutError",
+  "MongoNotConnectedError",
+  "MongoTopologyClosedError",
+]);
+
+/** The database went away mid-request (or a buffered query timed out). */
+export const isMongoConnectivityError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  return (
+    CONNECTIVITY_ERROR_NAMES.has(error.name) ||
+    /buffering timed out/i.test(error.message)
+  );
+};
+
+export interface MongoDatabaseOptions extends RetryOptions {
+  uri: string;
+}
+
+export const createMongoDatabase = ({
+  uri,
+  ...retryOptions
+}: MongoDatabaseOptions): Database => {
+  let connection: DatabaseConnection | undefined;
+
+  return {
+    driver: "mongodb",
+    start: () => {
+      connection ??= connectWithRetry(uri, retryOptions);
+      return connection.ready;
+    },
+    isConnected: isDatabaseConnected,
+    healthCheck: checkDatabaseHealth,
+    stop: async () => {
+      connection?.stop();
+      connection = undefined;
+      await disconnectDB().catch(() => undefined);
+    },
+    isConnectivityError: isMongoConnectivityError,
+  };
 };

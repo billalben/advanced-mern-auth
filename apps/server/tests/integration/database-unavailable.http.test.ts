@@ -1,10 +1,11 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app";
+import { createContainer } from "../../src/container";
 
 // No database connection in this file: the server must still answer, with
 // 503s for anything that needs MongoDB.
-const app = createApp();
+const app = createApp(createContainer());
 
 describe("when MongoDB is unreachable", () => {
   it("still serves routes that don't need the database", async () => {

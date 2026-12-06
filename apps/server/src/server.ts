@@ -1,14 +1,15 @@
 import { createServer } from "node:http";
 import { env } from "./config/env";
-import { connectWithRetry, disconnectDB } from "./config/database";
 import { logger } from "./config/logger";
 import { createApp } from "./app";
+import { createContainer } from "./container";
 
 const main = (): void => {
-  const app = createApp();
+  const container = createContainer();
+  const app = createApp(container);
   const server = createServer(app);
 
-  // Start serving right away; API routes answer 503 until MongoDB is up.
+  // Start serving right away; API routes answer 503 until the database is up.
   server.listen(env.PORT, () => {
     logger.info(`Server running on http://localhost:${env.PORT}`);
   });
@@ -18,16 +19,15 @@ const main = (): void => {
     process.exit(1);
   });
 
-  const database = connectWithRetry(env.MONGODB_URI);
+  void container.db.start();
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, "Shutdown signal received");
-    database.stop();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeIdleConnections();
     });
-    await disconnectDB().catch(() => undefined);
+    await container.db.stop();
     process.exit(0);
   };
 

@@ -20,18 +20,12 @@ vi.mock("../../src/shared/middlewares/security/rateLimiter", () => {
   return { apiLimiter: passThrough, authLimiter: passThrough };
 });
 
-vi.mock("../../src/modules/auth/email/senders", () => ({
-  sendVerificationEmail: vi.fn().mockResolvedValue(undefined),
-  sendWelcomeEmail: vi.fn().mockResolvedValue(undefined),
-  sendPasswordResetEmail: vi.fn().mockResolvedValue(undefined),
-  sendResetSuccessEmail: vi.fn().mockResolvedValue(undefined),
-}));
-
 import { createApp } from "../../src/app";
 import { env } from "../../src/config/env";
-import * as senders from "../../src/modules/auth/email/senders";
+import { createContainer } from "../../src/container";
 import { resetTestDb, startTestDb, stopTestDb } from "../helpers/db";
 import { lastResetToken, lastVerificationCode } from "../helpers/email";
+import { createFakeMailer } from "../helpers/mailer";
 
 const PASSWORD = "Password1!";
 const NEW_PASSWORD = "NewPassword2@";
@@ -42,7 +36,8 @@ const signupBody = {
   password: PASSWORD,
 };
 
-const app = createApp();
+const mailer = createFakeMailer();
+const app = createApp(createContainer({ mailer }));
 
 const getSetCookie = (headers: Record<string, unknown>): string => {
   const raw = headers["set-cookie"] as string | string[] | undefined;
@@ -94,7 +89,7 @@ describe("POST /api/auth/signup", () => {
       data: { name: signupBody.name, email: signupBody.email },
     });
     expect(res.body.data).not.toHaveProperty("password");
-    expect(senders.sendVerificationEmail).toHaveBeenCalledWith(
+    expect(mailer.sendVerification).toHaveBeenCalledWith(
       signupBody.email,
       expect.stringMatching(/^\d{6}$/),
     );
@@ -107,7 +102,7 @@ describe("POST /api/auth/signup", () => {
       .expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
     await request(app).post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 
@@ -134,7 +129,7 @@ describe("signup → verify → check-auth", () => {
     await agent.post("/api/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
     const verify = await agent
       .post("/api/auth/verify-email")
@@ -210,7 +205,7 @@ describe("POST /api/auth/resend-verification", () => {
       success: true,
       message: "If an account with that email is unverified, a new code has been sent",
     });
-    expect(senders.sendVerificationEmail).not.toHaveBeenCalled();
+    expect(mailer.sendVerification).not.toHaveBeenCalled();
   });
 
   it("issues a new code for an unverified account", async () => {
@@ -221,7 +216,7 @@ describe("POST /api/auth/resend-verification", () => {
       .send({ email: signupBody.email })
       .expect(200);
 
-    expect(senders.sendVerificationEmail).toHaveBeenCalledTimes(2);
+    expect(mailer.sendVerification).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -251,7 +246,7 @@ describe("password reset", () => {
       .expect(200);
 
     expect(res.body).toMatchObject({ success: true });
-    expect(senders.sendPasswordResetEmail).not.toHaveBeenCalled();
+    expect(mailer.sendPasswordReset).not.toHaveBeenCalled();
   });
 
   it("resets the password and invalidates the previous session", async () => {
@@ -259,7 +254,7 @@ describe("password reset", () => {
     await agent.post("/api/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
     await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
     await agent.get("/api/auth/check-auth").expect(200);
@@ -270,7 +265,7 @@ describe("password reset", () => {
       .expect(200);
 
     const resetToken = lastResetToken(
-      vi.mocked(senders.sendPasswordResetEmail),
+      mailer.sendPasswordReset,
     );
     await request(app)
       .post(`/api/auth/reset-password/${resetToken}`)
@@ -295,7 +290,7 @@ describe("POST /api/auth/logout", () => {
     await agent.post("/api/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
     await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 

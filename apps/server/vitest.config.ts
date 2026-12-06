@@ -14,7 +14,7 @@ export default defineConfig({
       exclude: [
         "src/**/*.d.ts",
         "src/server.ts",
-        "src/config/database.ts",
+        "src/infra/database/mongo/connection.ts",
         "src/config/env.ts",
         "src/modules/auth/email/provider.ts",
         "src/modules/auth/email/resend.provider.ts",

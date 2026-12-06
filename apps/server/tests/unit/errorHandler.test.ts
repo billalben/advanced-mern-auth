@@ -2,8 +2,13 @@ import type { Request } from "express";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { AppError } from "../../src/shared/errors/AppError";
-import { errorHandler } from "../../src/shared/middlewares/errors/errorHandler";
+import { isMongoConnectivityError } from "../../src/infra/database/mongo/connection";
+import { createErrorHandler } from "../../src/shared/middlewares/errors/errorHandler";
 import { createFakeResponse } from "../helpers/fakes";
+
+const errorHandler = createErrorHandler({
+  isDatabaseConnectivityError: isMongoConnectivityError,
+});
 
 const run = (error: unknown) => {
   const res = createFakeResponse();

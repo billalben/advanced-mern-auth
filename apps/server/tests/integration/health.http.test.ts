@@ -1,11 +1,12 @@
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app";
+import { createContainer } from "../../src/container";
 import { startTestDb, stopTestDb } from "../helpers/db";
 
 // Uses the real rate limiter (not mocked here) to prove health polling
 // is never throttled.
-const app = createApp();
+const app = createApp(createContainer());
 
 beforeAll(startTestDb);
 afterAll(stopTestDb);

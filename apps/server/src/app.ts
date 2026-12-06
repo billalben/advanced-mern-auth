@@ -3,7 +3,8 @@ import express, {
   type Request,
   type Response,
 } from "express";
-import { authRouter } from "./modules/auth/auth.routes";
+import { createAuthRouter } from "./modules/auth/auth.routes";
+import type { Container } from "./container";
 import { helmetMiddleware } from "./shared/middlewares/security/helmet";
 import { corsMiddleware } from "./shared/middlewares/security/cors";
 import { mongoSanitizeMiddleware } from "./shared/middlewares/security/mongoSanitize";
@@ -12,32 +13,35 @@ import { jsonParser } from "./shared/middlewares/parsers/json";
 import { cookieParserMiddleware } from "./shared/middlewares/parsers/cookie";
 import { httpLogger } from "./shared/middlewares/logging/httpLogger";
 import { notFoundHandler } from "./shared/middlewares/errors/notFoundHandler";
-import { errorHandler } from "./shared/middlewares/errors/errorHandler";
-import { checkDatabaseHealth } from "./config/database";
-import { requireDatabase } from "./shared/middlewares/requireDatabase";
+import { createErrorHandler } from "./shared/middlewares/errors/errorHandler";
 import { fail, ok } from "./shared/http/response";
 import { env } from "./config/env";
 
-const healthHandler = async (_req: Request, res: Response): Promise<void> => {
-  const dbHealthy = await checkDatabaseHealth();
+const createHealthHandler =
+  ({ db }: Container) =>
+  async (_req: Request, res: Response): Promise<void> => {
+    const dbHealthy = await db.healthCheck();
 
-  if (!dbHealthy) {
-    fail(res, 503, "Service unavailable", {
-      data: { status: "error", db: "unavailable" },
-    });
-    return;
-  }
+    if (!dbHealthy) {
+      fail(res, 503, "Service unavailable", {
+        data: { status: "error", db: "unavailable" },
+      });
+      return;
+    }
 
-  ok(res, { status: "ok", db: "connected" });
-};
+    ok(res, { status: "ok", db: "connected" });
+  };
 
-export const createApp = (): Express => {
+export const createApp = (container: Container): Express => {
   const app = express();
+  const healthHandler = createHealthHandler(container);
 
   app.set("trust proxy", env.TRUST_PROXY);
 
   app.use(helmetMiddleware);
   app.use(corsMiddleware);
+  // Strips `$`/`.` operator keys from input. Mongo-specific but harmless for
+  // other databases; drop it if you leave MongoDB.
   app.use(mongoSanitizeMiddleware);
   app.use(jsonParser);
   app.use(cookieParserMiddleware);
@@ -53,10 +57,21 @@ export const createApp = (): Express => {
   app.get("/api/health", healthHandler);
 
   app.use("/api", apiLimiter);
-  app.use("/api/auth", requireDatabase, authRouter);
+  app.use(
+    "/api/auth",
+    container.requireDatabase,
+    createAuthRouter({
+      controller: container.authController,
+      requireAuth: container.requireAuth,
+    }),
+  );
 
   app.use(notFoundHandler);
-  app.use(errorHandler);
+  app.use(
+    createErrorHandler({
+      isDatabaseConnectivityError: container.db.isConnectivityError,
+    }),
+  );
 
   return app;
 };
