@@ -22,7 +22,7 @@ describe("parseEnv", () => {
       NODE_ENV: "development",
       PORT: 5011,
       EMAIL_PROVIDER: "resend",
-      TRUST_PROXY: 1,
+      TRUST_PROXY: false,
     });
   });
 

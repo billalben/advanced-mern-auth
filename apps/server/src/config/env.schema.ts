@@ -17,9 +17,12 @@ export const envSchema = z.object({
   MONGODB_DB_NAME: z.string().min(1).default("authDB"),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   CLIENT_URL: z.string().url("CLIENT_URL must be a valid URL"),
+  // Trust X-Forwarded-For only behind a real proxy: set this to the number of
+  // proxy hops (e.g. 1). Trusting a hop that doesn't exist lets clients spoof
+  // their IP and bypass the rate limiters.
   TRUST_PROXY: z
     .string()
-    .default("1")
+    .default("false")
     .transform((value) => {
       if (value === "true") return true;
       if (value === "false") return false;

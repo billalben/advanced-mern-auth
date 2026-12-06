@@ -17,7 +17,10 @@ vi.mock("../../src/shared/middlewares/security/rateLimiter", () => {
     _res: unknown,
     next: () => void,
   ): void => next();
-  return { apiLimiter: passThrough, authLimiter: passThrough };
+  return {
+    apiLimiter: passThrough,
+    authLimiters: new Proxy({}, { get: () => passThrough }),
+  };
 });
 
 import { createApp } from "../../src/app";
@@ -317,6 +320,30 @@ describe("app-level routes", () => {
     expect(res.body).toMatchObject({
       success: true,
       data: { status: "ok", db: "connected" },
+    });
+  });
+});
+
+describe("malformed requests", () => {
+  it("answers invalid JSON with 400 INVALID_JSON", async () => {
+    const res = await request(app)
+      .post("/api/auth/login")
+      .set("Content-Type", "application/json")
+      .send('{"email": ')
+      .expect(400);
+
+    expect(res.body).toMatchObject({ success: false, code: "INVALID_JSON" });
+  });
+
+  it("answers a body over 10kb with 413 PAYLOAD_TOO_LARGE", async () => {
+    const res = await request(app)
+      .post("/api/auth/signup")
+      .send({ ...signupBody, name: "a".repeat(20_000) })
+      .expect(413);
+
+    expect(res.body).toMatchObject({
+      success: false,
+      code: "PAYLOAD_TOO_LARGE",
     });
   });
 });

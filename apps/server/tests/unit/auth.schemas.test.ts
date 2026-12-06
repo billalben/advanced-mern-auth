@@ -102,11 +102,54 @@ describe("password length limits", () => {
   });
 });
 
+describe("input size limits", () => {
+  const valid = { name: "Test", email: "user@example.com", password: "Password1!" };
+
+  it("rejects a name over 100 characters and accepts exactly 100", () => {
+    expect(parseSignup({ ...valid, name: "a".repeat(100) }).success).toBe(true);
+    expect(parseSignup({ ...valid, name: "a".repeat(101) }).success).toBe(false);
+  });
+
+  it("rejects control characters in the name", () => {
+    expect(parseSignup({ ...valid, name: "Evil\nName" }).success).toBe(false);
+    expect(parseSignup({ ...valid, name: "Zoë O'Brien" }).success).toBe(true);
+  });
+
+  it("rejects an email over 254 characters", () => {
+    const email = `${"a".repeat(64)}@${"b".repeat(185)}.com`;
+    expect(email.length).toBe(254);
+    expect(parseSignup({ ...valid, email }).success).toBe(true);
+    expect(parseSignup({ ...valid, email: `a${email}` }).success).toBe(false);
+  });
+
+  it("caps the login password at 72 bytes", () => {
+    const parse = (password: string) =>
+      loginSchema.safeParse({ body: { email: valid.email, password } }).success;
+    expect(parse("x".repeat(72))).toBe(true);
+    expect(parse("x".repeat(73))).toBe(false);
+  });
+});
+
 describe("resetPasswordSchema", () => {
+  const TOKEN = "A".repeat(42) + "_";
+
+  it("only accepts a 43-character base64url token", () => {
+    const parse = (token: string) =>
+      resetPasswordSchema.safeParse({
+        params: { token },
+        body: { password: "Password1!" },
+      }).success;
+
+    expect(parse(TOKEN)).toBe(true);
+    expect(parse("abc")).toBe(false);
+    expect(parse(`${TOKEN}A`)).toBe(false);
+    expect(parse("A".repeat(42) + "=")).toBe(false);
+  });
+
   it("requires both the token param and a strong password", () => {
     expect(
       resetPasswordSchema.safeParse({
-        params: { token: "abc" },
+        params: { token: TOKEN },
         body: { password: "Password1!" },
       }).success,
     ).toBe(true);
@@ -120,7 +163,7 @@ describe("resetPasswordSchema", () => {
 
     expect(
       resetPasswordSchema.safeParse({
-        params: { token: "abc" },
+        params: { token: TOKEN },
         body: { password: "weak" },
       }).success,
     ).toBe(false);

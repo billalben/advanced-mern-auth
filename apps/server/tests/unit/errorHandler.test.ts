@@ -46,6 +46,27 @@ describe("errorHandler", () => {
     });
   });
 
+  it.each([
+    [{ status: 400, type: "entity.parse.failed" }, 400, "INVALID_JSON"],
+    [{ status: 413, type: "entity.too.large" }, 413, "PAYLOAD_TOO_LARGE"],
+    [{ statusCode: 400 }, 400, "BAD_REQUEST"],
+  ])("maps body-parser error %o to %i %s", (props, status, code) => {
+    const res = run(Object.assign(new Error("raw parser detail"), props));
+
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, code }),
+    );
+    expect(JSON.stringify(res.json.mock.calls[0]?.[0])).not.toContain(
+      "raw parser detail",
+    );
+  });
+
+  it("does not treat a 5xx status on an error as a client error", () => {
+    const res = run(Object.assign(new Error("boom"), { status: 502 }));
+    expect(res.status).toHaveBeenCalledWith(500);
+  });
+
   it("hides internal error details behind a generic 500", () => {
     const res = run(new Error("database password leaked"));
 

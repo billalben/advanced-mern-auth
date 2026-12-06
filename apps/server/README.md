@@ -52,7 +52,7 @@ any failure — there are no defaults for the security-sensitive keys.
 | `MONGODB_URI` | yes | — | e.g. `mongodb://127.0.0.1:27017` |
 | `JWT_SECRET` | yes | — | At least 32 characters. Also keys the token hashing HMAC. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
-| `TRUST_PROXY` | no | `1` | Express `trust proxy` setting (`1`, `false`, `true`, `loopback`, or an IP/CIDR). |
+| `TRUST_PROXY` | no | `false` | Express `trust proxy` setting (`false`, `1`, `true`, `loopback`, or an IP/CIDR). Set it to the real proxy hop count only when a proxy sits in front; otherwise clients can spoof their IP and bypass rate limits. |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
 | `RESEND_API_KEY` | no | — | Email is disabled if this or either `EMAIL_FROM_*` is missing. |
 | `EMAIL_FROM_EMAIL` | no | — | Must be a verified Resend sender. |
@@ -179,7 +179,10 @@ paths do not depend on email delivery succeeding.
 - CORS pinned to `CLIENT_URL` with `credentials: true` (required for the cookie).
 - `mongo-sanitize` strips `$`-prefixed keys from `req.body` / `req.params` / `req.query`.
 - `apiLimiter` (`express-rate-limit`): 100 requests / 15 minutes on `/api`.
-- `authLimiter`: 10 requests / 15 minutes on `login`, `verify-email`, `resend-verification`, and `forgot-password`.
+- `authLimiters` (one counter per route, tune in `rateLimiter.ts`): per IP — signup 5/hour, login 20, verify-email 10, resend-verification 5, forgot-password 5, reset-password 10 (per 15 min); per target email (any IP) — login 10, resend-verification 3, forgot-password 3 (per 15 min). Stores are in-memory: use a shared store (e.g. Redis) when running several instances.
+- Rate limits key on the client IP, which is only trustworthy when `TRUST_PROXY` matches the real number of proxies (default `false`).
+- Zod schemas cap every input (name 100 chars, email 254, password 72 bytes, reset token = 43-char base64url); JSON bodies are capped at 10kb. Malformed JSON → `400 INVALID_JSON`, oversized body → `413 PAYLOAD_TOO_LARGE`.
+- Logs never contain the auth cookie, `set-cookie`, `authorization`, or the reset token in `/reset-password/:token` (`LOG_REDACT_PATHS` in `config/logger.ts`, URL masking in `httpLogger.ts`).
 - JWT in an httpOnly cookie only.
 - Reset and verification tokens are stored as HMAC-SHA256 hashes, never plaintext.
 - **CSRF / same-site deployment:** state-changing requests are protected by the `sameSite: "strict"` auth cookie, which means the client and API must be deployed on the same site. If they ever live on different sites, do not relax the cookie alone — add a double-submit CSRF token (a non-httpOnly cookie plus a matching `x-csrf-token` header validated on state-changing routes).

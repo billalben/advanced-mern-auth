@@ -43,6 +43,10 @@ const userSchema = new Schema(
   },
 );
 
+// Reset links look users up by token hash; without an index every request
+// scans the collection. Sparse: the field is unset for most users.
+userSchema.index({ resetPasswordTokenHash: 1 }, { sparse: true });
+
 export type UserAttrs = InferSchemaType<typeof userSchema>;
 export type UserDoc = HydratedDocument<UserAttrs>;
 

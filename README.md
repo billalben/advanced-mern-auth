@@ -28,7 +28,7 @@ client talks to the server exclusively over `/api/auth/*`.
 - Persistent session via httpOnly JWT cookie (`sameSite: "strict"`, `secure` in production only).
 - Logout.
 - `checkAuth` endpoint + React Query cache as the single source of truth on the client.
-- Server hardening: Helmet, CORS pinned to `CLIENT_URL` with credentials, mongo-sanitize, JSON parsing, cookie parsing, request IDs in logs, and rate limiting (100 req / 15 min on `/api`, 10 req / 15 min on sensitive auth routes).
+- Server hardening: Helmet, CORS pinned to `CLIENT_URL` with credentials, mongo-sanitize, JSON parsing, cookie parsing, request IDs in logs (with cookies and reset tokens redacted), size limits on every input, and rate limiting (100 req / 15 min on `/api`, plus per-route and per-account limits on sensitive auth routes).
 - DB-aware `GET /health` endpoint for deploy platforms.
 
 ## Architecture
