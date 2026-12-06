@@ -36,6 +36,12 @@ export const envSchema = z.object({
       const hops = Number(value);
       return Number.isInteger(hops) && hops >= 0 ? hops : value;
     }),
+  // Rejects new passwords found in public breaches via the Have I Been Pwned
+  // range API (k-anonymity: only 5 hex chars of a SHA-1 are sent). Fails open.
+  PASSWORD_BREACH_CHECK: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
+  // Shared store for the rate limiters, needed when running several server
+  // instances. Unset: each process counts in memory.
+  REDIS_URL: optionalString(z.string().url("REDIS_URL must be a valid URL")),
   // Email is optional: when any of these are missing the server still starts
   // and email sending is disabled (see modules/auth/email/config.ts).
   EMAIL_PROVIDER: z.enum(["resend"]).default("resend"),

@@ -1,3 +1,5 @@
+import type { PublicUserOf } from "@repo/shared";
+
 /** Parsed request data stored by `validateAll` (read via `getValidated`). */
 export interface ValidatedRequestData {
   body?: unknown;
@@ -5,14 +7,8 @@ export interface ValidatedRequestData {
   query?: unknown;
 }
 
-export interface PublicUser {
-  id: string;
-  email: string;
-  name: string;
-  isVerified: boolean;
-  createdAt: Date;
-  lastLogin: Date | null;
-}
+/** The user as the API exposes it (shape shared with the client). */
+export type PublicUser = PublicUserOf<Date>;
 
 export interface AuthResult {
   user: PublicUser;

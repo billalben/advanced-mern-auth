@@ -4,6 +4,7 @@ import { logger } from "./config/logger";
 import { createApp } from "./app";
 import { createContainer } from "./container";
 import { startUnverifiedCleanupJob } from "./modules/auth/auth.jobs";
+import { closeRateLimitStore } from "./shared/middlewares/security/rateLimitStore";
 
 // After this long, shutdown stops waiting for open connections and exits, so a
 // hung request can't block a redeploy.
@@ -46,6 +47,7 @@ const main = (): void => {
       server.closeIdleConnections();
     });
     await container.db.stop();
+    await closeRateLimitStore();
     process.exit(exitCode);
   };
 

@@ -7,7 +7,7 @@ const REQUEST_ID_HEADER = "x-request-id";
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 // Path segments that follow these are secrets (e.g. the reset token in
-// `/api/auth/reset-password/:token`) and must not reach the logs.
+// `/api/v1/auth/reset-password/:token`) and must not reach the logs.
 const SECRET_PATH_SEGMENT = /(\/reset-password\/)[^/?#]+/g;
 
 export const maskSensitiveUrl = (url: string): string =>

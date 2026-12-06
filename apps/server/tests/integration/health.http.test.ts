@@ -27,7 +27,7 @@ describe("GET /api/health", () => {
       await request(app).get("/api/health").expect(200);
     }
 
-    const res = await request(app).get("/api/auth/check-auth");
+    const res = await request(app).get("/api/v1/auth/check-auth");
     expect(res.status).toBe(401);
   });
 });

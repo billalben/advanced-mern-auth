@@ -140,6 +140,13 @@ export const createMemoryUserRepository = (): UserRepository => {
       return deleted;
     },
 
+    async replacePasswordHash(id, currentHash, newHash) {
+      const user = users.get(id);
+      if (!user || user.passwordHash !== currentHash) return false;
+      user.passwordHash = newHash;
+      return true;
+    },
+
     async revokeSessions(id) {
       return update(id, (user) => {
         user.tokenVersion += 1;

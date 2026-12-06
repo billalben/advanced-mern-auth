@@ -8,6 +8,8 @@ export default defineConfig({
   sourcemap: true,
   splitting: false,
   shims: false,
+  // Workspace packages ship TypeScript source; bundle them into the output.
+  noExternal: ["@repo/shared"],
   outExtension() {
     return { js: ".js" };
   },

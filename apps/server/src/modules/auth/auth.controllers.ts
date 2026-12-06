@@ -60,8 +60,10 @@ export const createAuthController = (service: AuthService) => ({
 
   forgotPassword: async (req: Request, res: Response): Promise<void> => {
     const { body } = getValidated<{ body: ForgotPasswordInput }>(req);
-    await service.forgotPassword(body.email);
-    ok(res, null, "Password reset link sent to your email");
+    // Answers immediately with the same message for every email (see
+    // `requestPasswordReset`), so this route can't reveal which emails exist.
+    service.requestPasswordReset(body.email);
+    ok(res, null, "If an account exists for that email, a reset link has been sent");
   },
 
   resetPassword: async (req: Request, res: Response): Promise<void> => {

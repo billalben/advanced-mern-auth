@@ -7,6 +7,15 @@ import { createAuthController, type AuthController } from "./modules/auth/auth.c
 import { createAuthMailer, type AuthMailer } from "./modules/auth/auth.mailer";
 import { createAuthService, type AuthService } from "./modules/auth/auth.services";
 import type { UserRepository } from "./modules/auth/user.repository";
+import {
+  createHibpChecker,
+  noBreachCheck,
+  type BreachedPasswordChecker,
+} from "./shared/crypto/breachedPasswords";
+import {
+  createArgon2PasswordHasher,
+  type PasswordHasher,
+} from "./shared/crypto/passwordHasher";
 import { createRequireAuth } from "./shared/middlewares/requireAuth";
 import { createRequireDatabase } from "./shared/middlewares/requireDatabase";
 
@@ -19,6 +28,8 @@ export interface Container {
   db: Database;
   users: UserRepository;
   mailer: AuthMailer;
+  passwordHasher: PasswordHasher;
+  breachChecker: BreachedPasswordChecker;
   authService: AuthService;
   authController: AuthController;
   requireAuth: RequestHandler;
@@ -26,7 +37,7 @@ export interface Container {
 }
 
 /** Infrastructure that tests (or another entry point) may swap out. */
-export type ContainerOverrides = Partial<Pick<Container, "db" | "users" | "mailer">>;
+export type ContainerOverrides = Partial<Pick<Container, "db" | "users" | "mailer" | "passwordHasher" | "breachChecker">>;
 
 export const createContainer = (overrides: ContainerOverrides = {}): Container => {
   const db =
@@ -34,17 +45,25 @@ export const createContainer = (overrides: ContainerOverrides = {}): Container =
     createMongoDatabase({ uri: env.MONGODB_URI, dbName: env.MONGODB_DB_NAME });
   const users = overrides.users ?? createMongoUserRepository();
   const mailer = overrides.mailer ?? createAuthMailer();
+  const passwordHasher = overrides.passwordHasher ?? createArgon2PasswordHasher();
+  const breachChecker =
+    overrides.breachChecker ??
+    (env.PASSWORD_BREACH_CHECK ? createHibpChecker() : noBreachCheck);
 
   const authService = createAuthService({
     users,
     mailer,
     clientUrl: env.CLIENT_URL,
+    passwordHasher,
+    breachChecker,
   });
 
   return {
     db,
     users,
     mailer,
+    passwordHasher,
+    breachChecker,
     authService,
     authController: createAuthController(authService),
     requireAuth: createRequireAuth(users),

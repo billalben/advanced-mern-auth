@@ -19,7 +19,7 @@ const app = createApp(
 
 const login = (email: string) =>
   request(app)
-    .post("/api/auth/login")
+    .post("/api/v1/auth/login")
     .send({ email, password: "Wrong1!x" });
 
 describe("auth rate limiting", () => {
@@ -33,7 +33,7 @@ describe("auth rate limiting", () => {
 
     await login("someone-else@example.com").expect(401);
     await request(app)
-      .post("/api/auth/forgot-password")
+      .post("/api/v1/auth/forgot-password")
       .send({ email: "victim@example.com" })
       .expect(200);
   });
@@ -41,12 +41,12 @@ describe("auth rate limiting", () => {
   it("limits signup", async () => {
     for (let i = 0; i < 5; i++) {
       await request(app)
-        .post("/api/auth/signup")
+        .post("/api/v1/auth/signup")
         .send({ name: "x", email: `user${i}@example.com`, password: "Password1!" })
         .expect(201);
     }
     await request(app)
-      .post("/api/auth/signup")
+      .post("/api/v1/auth/signup")
       .send({ name: "x", email: "user6@example.com", password: "Password1!" })
       .expect(429);
   });
@@ -55,12 +55,12 @@ describe("auth rate limiting", () => {
     const token = "A".repeat(43);
     for (let i = 0; i < 10; i++) {
       await request(app)
-        .post(`/api/auth/reset-password/${token}`)
+        .post(`/api/v1/auth/reset-password/${token}`)
         .send({ password: "Password1!" })
         .expect(400);
     }
     await request(app)
-      .post(`/api/auth/reset-password/${token}`)
+      .post(`/api/v1/auth/reset-password/${token}`)
       .send({ password: "Password1!" })
       .expect(429);
   });

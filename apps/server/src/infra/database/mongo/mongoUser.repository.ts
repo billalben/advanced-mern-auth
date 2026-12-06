@@ -185,6 +185,15 @@ export const createMongoUserRepository = (): UserRepository => ({
     return result.deletedCount;
   },
 
+  async replacePasswordHash(id, currentHash, newHash) {
+    if (!isValidObjectId(id)) return false;
+    const result = await UserModel.updateOne(
+      { _id: id, password: currentHash },
+      { $set: { password: newHash } },
+    );
+    return result.modifiedCount === 1;
+  },
+
   revokeSessions(id) {
     return updateById(id, { $inc: { tokenVersion: 1 } });
   },

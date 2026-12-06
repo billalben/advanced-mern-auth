@@ -2,10 +2,10 @@
 
 React 19 SPA for the `advanced-mern-auth` project: Vite 8 + TypeScript 6
 (prerelease, pinned in `package.json`) + Tailwind 4 + TanStack Query +
-react-router-dom v7 + axios + framer-motion.
+react-router-dom v7 + axios + motion.
 
 The client is the auth UI only — it talks to the server in `apps/server`
-exclusively over `/api/auth/*`.
+exclusively over `/api/v1/auth/*`.
 
 ## Setup
 
@@ -31,7 +31,7 @@ There are no tests in this app.
 ## API wiring
 
 The axios instance lives in [`src/lib/api/client.ts`](./src/lib/api/client.ts).
-The base URL is `/api/auth` in every mode. In development, Vite proxies
+The base URL is `/api/v1/auth` in every mode. In development, Vite proxies
 `/api` to `http://localhost:5011` (see
 [`vite.config.ts`](./vite.config.ts)); change that target if the server `PORT`
 changes. The server's CORS layer is pinned to `CLIENT_URL` with

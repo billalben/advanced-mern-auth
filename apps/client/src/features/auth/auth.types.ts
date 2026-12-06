@@ -1,32 +1,15 @@
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  isVerified: boolean;
-  createdAt: string;
-  /** null until the first login. */
-  lastLogin: string | null;
-}
+import type { PublicUserOf } from "@repo/shared";
 
-export interface SignupInput {
-  name: string;
-  email: string;
-  password: string;
-}
+// Request shapes come from @repo/shared, the same types the server validates.
+export type {
+  ForgotPasswordInput,
+  LoginInput,
+  SignupInput,
+  VerifyEmailInput,
+} from "@repo/shared";
 
-export interface VerifyEmailInput {
-  email: string;
-  code: string;
-}
-
-export interface LoginInput {
-  email: string;
-  password: string;
-}
-
-export interface ForgotPasswordInput {
-  email: string;
-}
+/** The user as received over JSON (dates are ISO strings). */
+export type User = PublicUserOf<string>;
 
 export interface ResetPasswordInput {
   token: string;

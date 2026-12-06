@@ -1,6 +1,10 @@
 import rateLimit, { type RateLimitRequestHandler } from "express-rate-limit";
 import type { Request, Response } from "express";
 import { fail } from "../../http/response";
+import {
+  createRateLimitStore,
+  usesSharedRateLimitStore,
+} from "./rateLimitStore";
 
 const MINUTE = 60_000;
 
@@ -11,6 +15,8 @@ const rateLimitHandler = (_req: Request, res: Response): void => {
 };
 
 interface LimiterOptions {
+  /** Unique per limiter: namespaces its counters in a shared store. */
+  name: string;
   windowMs: number;
   max: number;
   /** Defaults to the client IP (see `TRUST_PROXY`). */
@@ -19,16 +25,18 @@ interface LimiterOptions {
 }
 
 /**
- * Each limiter has its own in-memory store, so routes never share a counter.
- * For several server instances, pass a shared store (e.g. `rate-limit-redis`).
+ * Each limiter has its own store, so routes never share a counter. Counters
+ * are kept in memory, or in Redis when `REDIS_URL` is set (several instances).
  */
 const createLimiter = ({
+  name,
   windowMs,
   max,
   keyGenerator,
   skip,
-}: LimiterOptions): RateLimitRequestHandler =>
-  rateLimit({
+}: LimiterOptions): RateLimitRequestHandler => {
+  const store = createRateLimitStore(name);
+  return rateLimit({
     windowMs,
     limit: max,
     standardHeaders: true,
@@ -36,7 +44,12 @@ const createLimiter = ({
     handler: rateLimitHandler,
     ...(keyGenerator ? { keyGenerator } : {}),
     ...(skip ? { skip } : {}),
+    ...(store ? { store } : {}),
+    // If Redis is unreachable, let requests through rather than failing every
+    // API call; the error is logged by the store client.
+    passOnStoreError: usesSharedRateLimitStore(),
   });
+};
 
 /** Normalized `body.email`, matching how the schemas normalize it. */
 const bodyEmail = (req: Request): string | undefined => {
@@ -51,8 +64,9 @@ const bodyEmail = (req: Request): string | undefined => {
  * distributed attack on one account is still throttled. Requests without an
  * email are left to validation (and the per-IP limiter).
  */
-const createEmailLimiter = (windowMs: number, max: number) =>
+const createEmailLimiter = (name: string, windowMs: number, max: number) =>
   createLimiter({
+    name,
     windowMs,
     max,
     keyGenerator: (req) => `email:${bodyEmail(req) ?? ""}`,
@@ -61,6 +75,7 @@ const createEmailLimiter = (windowMs: number, max: number) =>
 
 /** Every `/api` request, per IP. */
 export const apiLimiter: RateLimitRequestHandler = createLimiter({
+  name: "api",
   windowMs: 15 * MINUTE,
   max: 100,
 });
@@ -71,13 +86,13 @@ export const apiLimiter: RateLimitRequestHandler = createLimiter({
  * per-IP one for the same route.
  */
 export const authLimiters = {
-  signup: createLimiter({ windowMs: 60 * MINUTE, max: 5 }),
-  login: createLimiter({ windowMs: 15 * MINUTE, max: 20 }),
-  loginByEmail: createEmailLimiter(15 * MINUTE, 10),
-  verifyEmail: createLimiter({ windowMs: 15 * MINUTE, max: 10 }),
-  resendVerification: createLimiter({ windowMs: 15 * MINUTE, max: 5 }),
-  resendVerificationByEmail: createEmailLimiter(15 * MINUTE, 3),
-  forgotPassword: createLimiter({ windowMs: 15 * MINUTE, max: 5 }),
-  forgotPasswordByEmail: createEmailLimiter(15 * MINUTE, 3),
-  resetPassword: createLimiter({ windowMs: 15 * MINUTE, max: 10 }),
+  signup: createLimiter({ name: "signup", windowMs: 60 * MINUTE, max: 5 }),
+  login: createLimiter({ name: "login", windowMs: 15 * MINUTE, max: 20 }),
+  loginByEmail: createEmailLimiter("login-email", 15 * MINUTE, 10),
+  verifyEmail: createLimiter({ name: "verify-email", windowMs: 15 * MINUTE, max: 10 }),
+  resendVerification: createLimiter({ name: "resend", windowMs: 15 * MINUTE, max: 5 }),
+  resendVerificationByEmail: createEmailLimiter("resend-email", 15 * MINUTE, 3),
+  forgotPassword: createLimiter({ name: "forgot", windowMs: 15 * MINUTE, max: 5 }),
+  forgotPasswordByEmail: createEmailLimiter("forgot-email", 15 * MINUTE, 3),
+  resetPassword: createLimiter({ name: "reset", windowMs: 15 * MINUTE, max: 10 }),
 } satisfies Record<string, RateLimitRequestHandler>;

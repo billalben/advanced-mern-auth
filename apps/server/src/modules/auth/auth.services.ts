@@ -1,13 +1,13 @@
-import bcrypt from "bcryptjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { logger } from "../../config/logger";
 import { AppError } from "../../shared/errors/AppError";
 import { fireAndForget } from "../../shared/async/fireAndForget";
 import { hashToken } from "../../shared/crypto/hashToken";
+import type { PasswordHasher } from "../../shared/crypto/passwordHasher";
+import type { BreachedPasswordChecker } from "../../shared/crypto/breachedPasswords";
 import type { LoginInput, SignupInput } from "./auth.schemas";
 import type { AuthResult, PublicUser } from "./auth.types";
 import {
-  BCRYPT_ROUNDS,
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
   UNVERIFIED_ACCOUNT_TTL_MS,
@@ -24,6 +24,9 @@ export interface AuthServiceDeps {
   mailer: AuthMailer;
   /** Base URL of the client app, used to build password reset links. */
   clientUrl: string;
+  passwordHasher: PasswordHasher;
+  /** Rejects new passwords found in public breaches (`noBreachCheck` to disable). */
+  breachChecker: BreachedPasswordChecker;
   /** Current time; injectable so tests can move past cooldowns/expiry. */
   now?: () => Date;
 }
@@ -33,15 +36,6 @@ const hashesMatch = (a: string, b: string): boolean => {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 };
-
-// Compared against when the email is unknown, so a missing account takes as
-// long to reject as a wrong password (prevents account discovery by timing).
-let dummyPasswordHash: Promise<string> | undefined;
-const getDummyPasswordHash = (): Promise<string> =>
-  (dummyPasswordHash ??= bcrypt.hash(
-    randomBytes(16).toString("hex"),
-    BCRYPT_ROUNDS,
-  ));
 
 const emailTaken = (): AppError =>
   AppError.conflict("User already exists", "EMAIL_TAKEN");
@@ -53,8 +47,30 @@ export const createAuthService = ({
   users,
   mailer,
   clientUrl,
+  passwordHasher,
+  breachChecker,
   now = () => new Date(),
 }: AuthServiceDeps) => {
+  // Compared against when the email is unknown, so a missing account takes as
+  // long to reject as a wrong password (prevents account discovery by timing).
+  let dummyPasswordHash: Promise<string> | undefined;
+  const getDummyPasswordHash = (): Promise<string> =>
+    (dummyPasswordHash ??= passwordHasher.hash(randomBytes(16).toString("hex")));
+
+  /** Hashes a new password after rejecting ones known from data breaches. */
+  const hashNewPassword = async (password: string): Promise<string> => {
+    if (await breachChecker.isBreached(password)) {
+      throw AppError.validation([
+        {
+          path: "body.password",
+          message:
+            "This password has appeared in a data breach. Please choose a different one",
+        },
+      ]);
+    }
+    return passwordHasher.hash(password);
+  };
+
   const unverifiedCutoff = (): Date =>
     new Date(now().getTime() - UNVERIFIED_ACCOUNT_TTL_MS);
 
@@ -87,6 +103,7 @@ export const createAuthService = ({
       await users.deleteStaleUnverified(unverifiedCutoff(), email);
     }
 
+    const passwordHash = await hashNewPassword(password);
     const sentAt = now();
     const verification = createVerificationCode(sentAt);
     let user: User;
@@ -94,7 +111,7 @@ export const createAuthService = ({
       user = await users.create({
         name,
         email,
-        passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+        passwordHash,
         verificationCodeHash: verification.hash,
         verificationCodeExpiresAt: verification.expiresAt,
         verificationCodeSentAt: sentAt,
@@ -183,10 +200,24 @@ export const createAuthService = ({
 
     const user = await users.findByEmail(email);
     const passwordHash = user?.passwordHash ?? (await getDummyPasswordHash());
-    const ok = await bcrypt.compare(password, passwordHash);
+    const ok = await passwordHasher.verify(passwordHash, password);
 
     if (!user || !ok) {
       throw AppError.unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
+    }
+
+    // Upgrade hashes made with an older algorithm/parameters while we have
+    // the plaintext. Best effort: a failure here must not block the login.
+    if (passwordHasher.needsRehash(user.passwordHash)) {
+      try {
+        await users.replacePasswordHash(
+          user.id,
+          user.passwordHash,
+          await passwordHasher.hash(password),
+        );
+      } catch (error) {
+        logger.warn({ err: error, userId: user.id }, "Password rehash failed");
+      }
     }
 
     if (!user.isVerified) {
@@ -200,6 +231,10 @@ export const createAuthService = ({
     return { user: toPublicUser(updated), token: issueToken(updated) };
   };
 
+  /**
+   * Does the work of a password reset request. Request handlers should call
+   * `requestPasswordReset` instead.
+   */
   const forgotPassword = async (email: string): Promise<void> => {
     const user = await users.findByEmail(email);
     if (!user) return;
@@ -218,6 +253,17 @@ export const createAuthService = ({
     );
   };
 
+  /**
+   * Starts `forgotPassword` in the background and returns at once, so the
+   * response time is the same whether or not the email has an account
+   * (otherwise the extra DB write would reveal which emails are registered).
+   */
+  const requestPasswordReset = (email: string): void => {
+    fireAndForget(forgotPassword(email), (error) => {
+      logger.error({ err: error }, "Background password reset request failed");
+    });
+  };
+
   const resetPassword = async (
     token: string,
     password: string,
@@ -229,7 +275,7 @@ export const createAuthService = ({
     const updated = await users.completePasswordReset(
       user.id,
       tokenHash,
-      await bcrypt.hash(password, BCRYPT_ROUNDS),
+      await hashNewPassword(password),
     );
     // Another request used the same token first.
     if (!updated) throw AppError.badRequest("Invalid or expired reset token");
@@ -263,6 +309,7 @@ export const createAuthService = ({
     resendVerification,
     login,
     forgotPassword,
+    requestPasswordReset,
     resetPassword,
     checkAuth,
     logoutAll,

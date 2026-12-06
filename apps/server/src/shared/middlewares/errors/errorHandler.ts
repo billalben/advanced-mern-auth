@@ -47,12 +47,10 @@ export const createErrorHandler = ({
     }
 
     if (err instanceof AppError) {
-      return fail(
-        res,
-        err.statusCode,
-        err.message,
-        err.code !== undefined ? { code: err.code } : {},
-      );
+      return fail(res, err.statusCode, err.message, {
+        ...(err.code !== undefined ? { code: err.code } : {}),
+        ...(err.fields !== undefined ? { data: { fields: err.fields } } : {}),
+      });
     }
 
     const clientStatus = getClientErrorStatus(err);

@@ -63,6 +63,17 @@ export interface UserRepository {
   recordLogin(id: string, now: Date): Promise<User | null>;
 
   /**
+   * Replaces the password hash (e.g. upgrading an old algorithm) only if the
+   * stored hash still equals `currentHash`, so a concurrent password change
+   * is never overwritten. Returns whether it was replaced.
+   */
+  replacePasswordHash(
+    id: string,
+    currentHash: string,
+    newHash: string,
+  ): Promise<boolean>;
+
+  /**
    * Deletes unverified users created before `createdBefore` (optionally only
    * the one with `email`). Verified users are never touched. Returns the count.
    */

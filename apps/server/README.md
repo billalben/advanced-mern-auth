@@ -4,7 +4,7 @@ Express 5 API for the `advanced-mern-auth` project: Mongoose 8 models, zod
 validation, tsup build (ESM, Node 22 target), pino logging, and Resend for
 transactional email.
 
-The server exposes a single auth feature module (`/api/auth/*`). It is the only
+The server exposes a single auth feature module (`/api/v1/auth/*`). It is the only
 process the client talks to.
 
 ## Prerequisites
@@ -13,7 +13,7 @@ process the client talks to.
 - A reachable MongoDB instance (default URI `mongodb://127.0.0.1:27017`,
   database `authDB` — chosen by `mongoose.connect`). The server still starts
   without it: it retries a failed connection 3 times, 2 minutes apart, then
-  gives up, and `/api/auth/*` returns `503 DATABASE_UNAVAILABLE` while disconnected.
+  gives up, and `/api/v1/auth/*` returns `503 DATABASE_UNAVAILABLE` while disconnected.
 - A Resend account + API key + a verified sender address.
 
 ## Setup
@@ -54,6 +54,8 @@ any failure — there are no defaults for the security-sensitive keys.
 | `TOKEN_HASH_SECRET` | no | derived from `JWT_SECRET` (HKDF) | 32+ characters. Key for hashing stored verification codes and reset tokens; set it to rotate `JWT_SECRET` without invalidating pending codes/links. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
 | `TRUST_PROXY` | no | `false` | Express `trust proxy` setting (`false`, `1`, `true`, `loopback`, or an IP/CIDR). Set it to the real proxy hop count only when a proxy sits in front; otherwise clients can spoof their IP and bypass rate limits. |
+| `PASSWORD_BREACH_CHECK` | no | `true` | Rejects new passwords found in public breaches (Have I Been Pwned range API: only the first 5 hex chars of the password's SHA-1 are sent). Fails open when the API is unreachable. Tests set it to `false`. |
+| `REDIS_URL` | no | — | Shared rate-limit store (`rate-limit-redis` + `ioredis`) for several instances. Unset: each process counts in memory. |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
 | `RESEND_API_KEY` | no | — | Email is disabled if this or either `EMAIL_FROM_*` is missing. |
 | `EMAIL_FROM_EMAIL` | no | — | Must be a verified Resend sender. |
@@ -64,7 +66,7 @@ any failure — there are no defaults for the security-sensitive keys.
 ```
 src/
 ├── server.ts                # entry: start HTTP server, connect Mongo in the background, graceful shutdown
-├── app.ts                   # Express app + middleware order + /api mount
+├── app.ts                   # Express app + middleware order + /api/v1 mount (API_V1)
 ├── config/
 │   ├── env.schema.ts        # pure zod schema + parseEnv (testable)
 │   ├── env.ts               # dotenv + startup validation (process.exit on failure)
@@ -77,18 +79,19 @@ src/
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
 │   ├── auth.controllers.ts  # thin HTTP layer; sets/clears the auth cookie
-│   ├── auth.services.ts     # createAuthService({ users, mailer, clientUrl }); returns { user, token }
+│   ├── auth.services.ts     # createAuthService({ users, mailer, clientUrl, passwordHasher, breachChecker })
 │   ├── auth.mailer.ts       # AuthMailer interface + default impl over email/senders.ts
 │   ├── user.entity.ts       # database-neutral User type
 │   ├── user.repository.ts   # UserRepository port + EmailTakenError
 │   ├── auth.tokens.ts       # verification code, JWT sign/verify, cookie helpers
 │   ├── auth.mappers.ts      # toPublicUser
-│   ├── auth.constants.ts    # TTLs, cookie age, bcrypt rounds
-│   ├── auth.schemas.ts      # zod request schemas
+│   ├── auth.constants.ts    # TTLs, cookie age, send policy
+│   ├── auth.schemas.ts      # request schemas (field rules come from @repo/shared)
 │   ├── auth.types.ts        # PublicUser / AuthResult
 │   └── email/               # provider abstraction (Resend today)
 └── shared/
     ├── async/fireAndForget.ts # background promise + error logging
+    ├── crypto/              # passwordHasher (argon2id), breachedPasswords (HIBP), hashToken (HMAC)
     ├── errors/AppError.ts   # typed errors consumed by the global errorHandler
     ├── http/response.ts     # ok / created / fail
     └── middlewares/         # helmet, cors, mongoSanitize, rateLimiter, parsers, validate, requireAuth
@@ -116,7 +119,7 @@ and `Database` (`infra/database/database.ts`). To use another database:
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
 `mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` + `/api/health` →
-`apiLimiter` on `/api` → `requireDatabase` + auth router on `/api/auth` → `notFoundHandler` →
+`apiLimiter` on `/api` → `requireDatabase` + auth router on `/api/v1/auth` → `notFoundHandler` →
 `errorHandler`.
 
 ### Validation
@@ -131,14 +134,14 @@ directly. `resetPassword` is the only route that needs both `params` and
 
 Implemented in `auth.services.ts`:
 
-- **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email. An unverified account older than `UNVERIFIED_ACCOUNT_TTL_MS` (7 days) no longer holds its email: signup replaces it, and `startUnverifiedCleanupJob` (`auth.jobs.ts`, started in `server.ts`) deletes such accounts hourly. `lastLogin` stays `null` until the first login (verifying counts).
+- **Signup** → reject breached passwords (`400 VALIDATION_ERROR` on `body.password`) → argon2id hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email. An unverified account older than `UNVERIFIED_ACCOUNT_TTL_MS` (7 days) no longer holds its email: signup replaces it, and `startUnverifiedCleanupJob` (`auth.jobs.ts`, started in `server.ts`) deletes such accounts hourly. `lastLogin` stays `null` until the first login (verifying counts).
 - **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
 - **Resend verification** → generic response for unknown/verified emails; for an unverified account issues a fresh code (resets the 5-attempt counter) at most once a minute and 5 times an hour, signup included (`VERIFICATION_CODE_SEND_POLICY`), otherwise `429 RESEND_LIMITED`. Enforced atomically by `UserRepository.issueVerificationCode`, so resending can't be used to get unlimited guesses.
-- **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the auth cookie → update `lastLogin`.
+- **Login** → verify the password with the injected `PasswordHasher` (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → if the stored hash is legacy bcrypt or uses older argon2 parameters, rehash it (`UserRepository.replacePasswordHash`, best effort) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the auth cookie → update `lastLogin`.
 - **Logout** → controller calls `clearAuthCookie(res)` (this device only; the JWT itself stays valid until it expires).
 - **Logout all devices** (`POST /logout-all`, `requireAuth`-guarded) → bump `tokenVersion` (every issued JWT stops working) → clear the cookie.
-- **Forgot password** → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
-- **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
+- **Forgot password** → the controller calls `requestPasswordReset`, which answers immediately with the same message for every email and runs the work in the background (so response time doesn't reveal registered emails) → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
+- **Reset password** → look up by hashed token → reject breached passwords (the token stays usable) → argon2id hash the new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
 
 The Mongo schema is in `infra/database/mongo/user.model.ts`; the service only
@@ -181,9 +184,11 @@ paths do not depend on email delivery succeeding.
 - CORS pinned to `CLIENT_URL` with `credentials: true` (required for the cookie).
 - `mongo-sanitize` strips `$`-prefixed keys from `req.body` / `req.params` / `req.query`.
 - `apiLimiter` (`express-rate-limit`): 100 requests / 15 minutes on `/api`.
-- `authLimiters` (one counter per route, tune in `rateLimiter.ts`): per IP — signup 5/hour, login 20, verify-email 10, resend-verification 5, forgot-password 5, reset-password 10 (per 15 min); per target email (any IP) — login 10, resend-verification 3, forgot-password 3 (per 15 min). Stores are in-memory: use a shared store (e.g. Redis) when running several instances.
+- `authLimiters` (one counter per route, tune in `rateLimiter.ts`): per IP — signup 5/hour, login 20, verify-email 10, resend-verification 5, forgot-password 5, reset-password 10 (per 15 min); per target email (any IP) — login 10, resend-verification 3, forgot-password 3 (per 15 min). Stores are in-memory unless `REDIS_URL` is set (`rateLimitStore.ts`; each limiter gets its own key prefix). With Redis, a Redis outage lets requests through (`passOnStoreError`) rather than failing every call.
 - Rate limits key on the client IP, which is only trustworthy when `TRUST_PROXY` matches the real number of proxies (default `false`).
-- Zod schemas cap every input (name 100 chars, email 254, password 72 bytes, reset token = 43-char base64url); JSON bodies are capped at 10kb. Malformed JSON → `400 INVALID_JSON`, oversized body → `413 PAYLOAD_TOO_LARGE`.
+- Passwords are hashed with argon2id (`@node-rs/argon2`, native and async, OWASP parameters) behind the `PasswordHasher` interface (`shared/crypto/passwordHasher.ts`), so bcrypt's CPU cost no longer blocks the event loop.
+- Account enumeration: login uses a dummy hash for unknown emails, and forgot-password responds before doing any work. Two accepted UX trade-offs remain: signup answers `409 EMAIL_TAKEN`, and resend answers `429 RESEND_LIMITED` only for real unverified accounts. Both routes are rate limited per IP and per email. If you need full non-enumeration, make signup always answer "check your email" and email the existing owner instead.
+- Zod schemas (from `@repo/shared`) cap every input (name 100 chars, email 254, password 128 bytes, reset token = 43-char base64url); JSON bodies are capped at 10kb. Malformed JSON → `400 INVALID_JSON`, oversized body → `413 PAYLOAD_TOO_LARGE`.
 - Logs never contain the auth cookie, `set-cookie`, `authorization`, or the reset token in `/reset-password/:token` (`LOG_REDACT_PATHS` in `config/logger.ts`, URL masking in `httpLogger.ts`).
 - JWT in an httpOnly cookie only.
 - Reset and verification tokens are stored as HMAC-SHA256 hashes, never plaintext.
@@ -208,7 +213,7 @@ Principles: assert observable behavior (return values, DB state, HTTP envelopes,
 - Services → [`src/modules/auth/auth.services.ts`](./src/modules/auth/auth.services.ts)
 - Tokens / cookies → [`src/modules/auth/auth.tokens.ts`](./src/modules/auth/auth.tokens.ts)
 - Public user mapper → [`src/modules/auth/auth.mappers.ts`](./src/modules/auth/auth.mappers.ts)
-- Schemas → [`src/modules/auth/auth.schemas.ts`](./src/modules/auth/auth.schemas.ts)
+- Schemas → [`src/modules/auth/auth.schemas.ts`](./src/modules/auth/auth.schemas.ts) (field rules in [`packages/shared/src/auth.ts`](../../packages/shared/src/auth.ts))
 - Composition root → [`src/container.ts`](./src/container.ts)
 - User repository port → [`src/modules/auth/user.repository.ts`](./src/modules/auth/user.repository.ts)
 - Mongo adapter → [`src/infra/database/mongo/`](./src/infra/database/mongo/)

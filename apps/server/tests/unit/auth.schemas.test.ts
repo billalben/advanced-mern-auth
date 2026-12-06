@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  PASSWORD_MAX_BYTES,
   loginSchema,
   resetPasswordSchema,
   signupSchema,
@@ -32,8 +33,12 @@ describe("signupSchema", () => {
 
   it.each([
     ["too short", "Abcde1!"],
-    ["over 72 bytes", `Password1!${"a".repeat(63)}`],
-    ["over 72 bytes with multi-byte characters", `Password1!${"é".repeat(32)}`],
+    ["over the byte limit", `Password1!${"a".repeat(PASSWORD_MAX_BYTES - 9)}`],
+    // "é" is 2 bytes in UTF-8, so this is short in characters but over in bytes.
+    [
+      "over the byte limit with multi-byte characters",
+      `Password1!${"é".repeat(PASSWORD_MAX_BYTES / 2 - 4)}`,
+    ],
     ["without a letter", "123456!"],
     ["without a number", "Password!"],
     ["without a special character", "Password1"],
@@ -92,8 +97,8 @@ describe("verifyEmailSchema", () => {
 });
 
 describe("password length limits", () => {
-  it("accepts exactly 8 characters and exactly 72 bytes", () => {
-    for (const password of ["Abcdef1!", `Password1!${"a".repeat(62)}`]) {
+  it("accepts exactly 8 characters and exactly the byte limit", () => {
+    for (const password of ["Abcdef1!", `Password1!${"a".repeat(PASSWORD_MAX_BYTES - 10)}`]) {
       expect(
         parseSignup({ name: "Test", email: "user@example.com", password })
           .success,
@@ -122,11 +127,31 @@ describe("input size limits", () => {
     expect(parseSignup({ ...valid, email: `a${email}` }).success).toBe(false);
   });
 
-  it("caps the login password at 72 bytes", () => {
+  it("caps the login password at the byte limit", () => {
     const parse = (password: string) =>
       loginSchema.safeParse({ body: { email: valid.email, password } }).success;
-    expect(parse("x".repeat(72))).toBe(true);
-    expect(parse("x".repeat(73))).toBe(false);
+    expect(parse("x".repeat(PASSWORD_MAX_BYTES))).toBe(true);
+    expect(parse("x".repeat(PASSWORD_MAX_BYTES + 1))).toBe(false);
+  });
+
+  it("rejects a new password that contains the email's local part", () => {
+    const result = parseSignup({
+      ...valid,
+      email: "alice.smith@example.com",
+      password: "ALICE.SMITH-2024!",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["body", "password"],
+        message: "Password must not contain your email",
+      }),
+    );
+    // Very short local parts are ignored (too many false positives).
+    expect(
+      parseSignup({ ...valid, email: "al@example.com", password: "Total1!x" }).success,
+    ).toBe(true);
   });
 });
 

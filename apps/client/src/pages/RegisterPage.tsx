@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import Input from "../components/Input";
 import { Loader, Lock, Mail, User } from "lucide-react";
 import { useState } from "react";
@@ -12,10 +12,7 @@ import toast from "react-hot-toast";
 import {
   EMAIL_MAX_LENGTH,
   NAME_MAX_LENGTH,
-  compactErrors,
-  validateEmail,
-  validateName,
-  validateNewPassword,
+  validateSignup,
   type FieldErrors,
 } from "../features/auth/validation";
 
@@ -40,11 +37,7 @@ const RegisterPage = () => {
   const handleRegister = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    const errors = compactErrors<Field>({
-      name: validateName(name),
-      email: validateEmail(email),
-      password: validateNewPassword(password),
-    });
+    const errors = validateSignup({ name, email, password });
     setClientErrors(errors);
     if (Object.keys(errors).length > 0) return;
 

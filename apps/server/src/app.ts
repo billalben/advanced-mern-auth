@@ -20,6 +20,12 @@ import { env } from "./config/env";
 
 const HEALTH_CACHE_TTL_MS = 2_000;
 
+/**
+ * Versioned prefix for the public API. Introduce `/api/v2` next to it for
+ * breaking changes so existing clients keep working. Health stays unversioned.
+ */
+export const API_V1 = "/api/v1";
+
 const createHealthHandler = ({ db }: Container) => {
   const checkDatabase = cacheResult(() => db.healthCheck(), HEALTH_CACHE_TTL_MS);
 
@@ -63,7 +69,7 @@ export const createApp = (container: Container): Express => {
 
   app.use("/api", apiLimiter);
   app.use(
-    "/api/auth",
+    `${API_V1}/auth`,
     container.requireDatabase,
     createAuthRouter({
       controller: container.authController,

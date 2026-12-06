@@ -1,17 +1,39 @@
+/** A problem with one input field; same shape as zod validation errors. */
+export interface FieldError {
+  /** e.g. `body.password` */
+  path: string;
+  message: string;
+}
+
 export class AppError extends Error {
   public readonly statusCode: number;
   public readonly code: string | undefined;
+  public readonly fields: FieldError[] | undefined;
 
-  constructor(statusCode: number, message: string, code?: string) {
+  constructor(
+    statusCode: number,
+    message: string,
+    code?: string,
+    fields?: FieldError[],
+  ) {
     super(message);
     this.name = "AppError";
     this.statusCode = statusCode;
     this.code = code;
+    this.fields = fields;
     Error.captureStackTrace?.(this, this.constructor);
   }
 
   static badRequest(message: string, code?: string): AppError {
     return new AppError(400, message, code);
+  }
+
+  /**
+   * A 400 shaped like a schema validation failure, for rules checked in the
+   * service (e.g. a breached password), so clients show it on the field.
+   */
+  static validation(fields: FieldError[]): AppError {
+    return new AppError(400, "Validation failed", "VALIDATION_ERROR", fields);
   }
 
   static conflict(message: string, code?: string): AppError {

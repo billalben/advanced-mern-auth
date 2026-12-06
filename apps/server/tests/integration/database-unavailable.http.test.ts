@@ -26,7 +26,7 @@ describe("when MongoDB is unreachable", () => {
     const started = Date.now();
 
     const res = await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: "user@example.com", password: "Password1!" })
       .expect(503);
 
@@ -37,6 +37,6 @@ describe("when MongoDB is unreachable", () => {
     // Not waiting on Mongoose's 10s query buffering.
     expect(Date.now() - started).toBeLessThan(2_000);
 
-    await request(app).get("/api/auth/check-auth").expect(503);
+    await request(app).get("/api/v1/auth/check-auth").expect(503);
   });
 });

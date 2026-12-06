@@ -6,6 +6,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import {
   MAX_VERIFICATION_ATTEMPTS,
@@ -21,6 +22,7 @@ import {
 import { verifyAuthToken } from "../../src/modules/auth/auth.tokens";
 import type { UserRepository } from "../../src/modules/auth/user.repository";
 import { hashToken } from "../../src/shared/crypto/hashToken";
+import { createArgon2PasswordHasher } from "../../src/shared/crypto/passwordHasher";
 import { lastResetToken, lastVerificationCode } from "../helpers/email";
 import { createFakeMailer } from "../helpers/mailer";
 import { repositoryDrivers } from "../helpers/repositories";
@@ -28,6 +30,9 @@ import { repositoryDrivers } from "../helpers/repositories";
 const PASSWORD = "Password1!";
 const NEW_PASSWORD = "NewPassword2@";
 const CLIENT_URL = "http://localhost:5173";
+const BREACHED_PASSWORD = "Breached1!";
+const passwordHasher = createArgon2PasswordHasher();
+const isArgon2 = (hash: string | undefined) => hash?.startsWith("$argon2id$") ?? false;
 
 const signupInput = {
   name: "Test User",
@@ -81,6 +86,8 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       users,
       mailer,
       clientUrl: CLIENT_URL,
+      passwordHasher,
+      breachChecker: { isBreached: async (p) => p === BREACHED_PASSWORD },
       now: () => new Date(Date.now() + clockOffsetMs),
     });
   });
@@ -101,7 +108,8 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       expect(user).not.toBeNull();
       expect(user?.isVerified).toBe(false);
       expect(user?.passwordHash).not.toBe(PASSWORD);
-      expect(await bcrypt.compare(PASSWORD, user?.passwordHash ?? "")).toBe(
+      expect(isArgon2(user?.passwordHash)).toBe(true);
+      expect(await passwordHasher.verify(user?.passwordHash ?? "", PASSWORD)).toBe(
         true,
       );
 
@@ -116,6 +124,18 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
         signupInput.email,
         code,
       );
+    });
+
+    it("rejects a breached password as a field error, creating nothing", async () => {
+      await expect(
+        authService.signup({ ...signupInput, password: BREACHED_PASSWORD }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        code: "VALIDATION_ERROR",
+        fields: [{ path: "body.password", message: expect.stringMatching(/breach/) }],
+      });
+      expect(await findUser()).toBeNull();
+      expect(mailer.sendVerification).not.toHaveBeenCalled();
     });
 
     it("rejects a duplicate email without sending another email", async () => {
@@ -389,6 +409,30 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       });
     });
 
+    it("upgrades a legacy bcrypt hash to argon2id on a successful login", async () => {
+      const seeded = await createVerifiedUser();
+      expect(seeded.passwordHash.startsWith("$2")).toBe(true);
+
+      await authService.login({ email: signupInput.email, password: PASSWORD });
+
+      const upgraded = await findUser();
+      expect(isArgon2(upgraded?.passwordHash)).toBe(true);
+      // The new hash still works.
+      await expect(
+        authService.login({ email: signupInput.email, password: PASSWORD }),
+      ).resolves.toMatchObject({ user: { email: signupInput.email } });
+    });
+
+    it("keeps the old hash after a failed login", async () => {
+      const seeded = await createVerifiedUser();
+
+      await expect(
+        authService.login({ email: signupInput.email, password: "Wrong1!x" }),
+      ).rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
+
+      expect((await findUser())?.passwordHash).toBe(seeded.passwordHash);
+    });
+
     it("rejects an unverified account with EMAIL_NOT_VERIFIED", async () => {
       await authService.signup(signupInput);
 
@@ -432,6 +476,32 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       expect(mailer.sendPasswordReset).not.toHaveBeenCalled();
     });
 
+    it("requestPasswordReset returns at once and does the work in the background", async () => {
+      await createVerifiedUser();
+
+      expect(authService.requestPasswordReset(signupInput.email)).toBeUndefined();
+      expect(authService.requestPasswordReset("nobody@example.com")).toBeUndefined();
+
+      await vi.waitFor(async () => {
+        expect((await findUser())?.resetTokenHash).not.toBeNull();
+      });
+      expect(mailer.sendPasswordReset).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects a breached new password and keeps the token usable", async () => {
+      await createVerifiedUser();
+      await authService.forgotPassword(signupInput.email);
+      const resetToken = lastResetToken(mailer.sendPasswordReset);
+
+      await expect(
+        authService.resetPassword(resetToken, BREACHED_PASSWORD),
+      ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+      await expect(
+        authService.resetPassword(resetToken, NEW_PASSWORD),
+      ).resolves.toBeUndefined();
+    });
+
     it("changes the password, bumps the token version, clears the token, and is single-use", async () => {
       await createVerifiedUser();
       await authService.forgotPassword(signupInput.email);
@@ -441,9 +511,9 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
 
       const updated = await findUser();
       expect(
-        await bcrypt.compare(NEW_PASSWORD, updated?.passwordHash ?? ""),
+        await passwordHasher.verify(updated?.passwordHash ?? "", NEW_PASSWORD),
       ).toBe(true);
-      expect(await bcrypt.compare(PASSWORD, updated?.passwordHash ?? "")).toBe(
+      expect(await passwordHasher.verify(updated?.passwordHash ?? "", PASSWORD)).toBe(
         false,
       );
       expect(updated?.tokenVersion).toBe(1);

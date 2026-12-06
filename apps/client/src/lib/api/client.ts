@@ -4,7 +4,7 @@ import { queryKeys } from "../query/keys";
 import { isBackendUnavailableError } from "./health.api";
 
 export const api = axios.create({
-  baseURL: "/api/auth",
+  baseURL: "/api/v1/auth",
   withCredentials: true,
   headers: {
     "Content-Type": "application/json",

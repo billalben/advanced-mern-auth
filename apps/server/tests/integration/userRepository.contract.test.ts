@@ -264,6 +264,19 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
     });
   });
 
+  describe("password hash upgrade", () => {
+    it("replacePasswordHash swaps the hash only while it is unchanged", async () => {
+      const user = await users.create(newUser());
+
+      expect(await users.replacePasswordHash(user.id, "stale-hash", "new-hash")).toBe(false);
+      expect((await users.findById(user.id))?.passwordHash).toBe(user.passwordHash);
+
+      expect(await users.replacePasswordHash(user.id, user.passwordHash, "new-hash")).toBe(true);
+      expect((await users.findById(user.id))?.passwordHash).toBe("new-hash");
+      expect(await users.replacePasswordHash("not-an-id", "a", "b")).toBe(false);
+    });
+  });
+
   describe("password reset", () => {
     it("finds a user only by an unexpired reset token hash", async () => {
       const user = await users.create(newUser());

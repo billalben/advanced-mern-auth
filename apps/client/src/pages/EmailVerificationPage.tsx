@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { extractErrorMessage } from "../lib/api/auth.api";
 import {
   useResendVerificationMutation,

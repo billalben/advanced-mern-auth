@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import formatDate from "../utils/date";
 import { useAuth } from "../features/auth/useAuth";
 import toast from "react-hot-toast";
