@@ -37,6 +37,7 @@ export const createAuthRouter = ({
     validateAll(loginSchema),
     ctrl.login,
   );
+  router.post("/refresh", limit.refresh, ctrl.refresh);
   router.post("/logout", ctrl.logout);
   router.post("/logout-all", requireAuth, ctrl.logoutAll);
 

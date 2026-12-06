@@ -44,9 +44,13 @@ httpOnly auth cookie works through the proxy.
 
 `authApi` (in `src/lib/api/auth.api.ts`) is the typed wrapper around each
 endpoint and is the only thing components should import. It also exports
-`toApiError` / `extractErrorMessage` for normalizing axios failures. A response
-interceptor clears the auth cache on any `401`, so an expired session drops the
-user back to the guarded routes immediately.
+`toApiError` / `extractErrorMessage` for normalizing axios failures.
+
+The response interceptor in `src/lib/api/client.ts` handles session expiry. On
+`401 UNAUTHENTICATED` (access cookie missing or expired) it calls
+`POST /refresh` once, shared by every request that failed at the same time,
+then replays the request. If the refresh fails, or for any other `401`, it
+clears the auth cache, so the guarded routes send the user back to login.
 
 ## Auth state
 

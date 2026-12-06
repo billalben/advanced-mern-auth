@@ -204,7 +204,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       });
       expect(result.user).not.toHaveProperty("passwordHash");
       expect(result.user.lastLogin?.getTime()).toBeGreaterThanOrEqual(before);
-      expect(verifyAuthToken(result.token)).toMatchObject({
+      expect(verifyAuthToken(result.tokens.accessToken)).toMatchObject({
         userId: result.user.id,
         ver: 0,
       });
@@ -373,7 +373,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       });
       expect(result.user).not.toHaveProperty("passwordHash");
       expect(result.user.lastLogin?.getTime()).toBeGreaterThanOrEqual(before);
-      expect(verifyAuthToken(result.token)).toMatchObject({
+      expect(verifyAuthToken(result.tokens.accessToken)).toMatchObject({
         userId: user.id,
         ver: 0,
       });
@@ -560,6 +560,84 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
     });
   });
 
+  describe("refresh", () => {
+    const DAY = 86_400_000;
+    const signIn = async () => {
+      await createVerifiedUser();
+      return authService.login({ email: signupInput.email, password: PASSWORD });
+    };
+
+    it("exchanges a refresh token for new tokens for the same user", async () => {
+      const { user, tokens } = await signIn();
+
+      const refreshed = await authService.refresh(tokens.refreshToken);
+
+      expect(refreshed.user.id).toBe(user.id);
+      expect(verifyAuthToken(refreshed.tokens.accessToken)).toMatchObject({
+        userId: user.id,
+        ver: 0,
+      });
+      // The new refresh token works too.
+      await expect(authService.refresh(refreshed.tokens.refreshToken)).resolves.toMatchObject({
+        user: { id: user.id },
+      });
+    });
+
+    it("rejects a missing, malformed, or access token", async () => {
+      const { tokens } = await signIn();
+
+      for (const token of [undefined, "", "not-a-jwt", tokens.accessToken]) {
+        await expect(authService.refresh(token)).rejects.toMatchObject({
+          statusCode: 401,
+          code: "INVALID_REFRESH_TOKEN",
+        });
+      }
+    });
+
+    it("slides: a session used at least weekly stays alive, an idle one ends", async () => {
+      const { tokens } = await signIn();
+
+      advanceClock(6 * DAY);
+      const week1 = await authService.refresh(tokens.refreshToken);
+      advanceClock(6 * DAY);
+      await expect(authService.refresh(week1.tokens.refreshToken)).resolves.toBeDefined();
+
+      advanceClock(8 * DAY);
+      await expect(authService.refresh(week1.tokens.refreshToken)).rejects.toMatchObject({
+        code: "INVALID_REFRESH_TOKEN",
+      });
+    });
+
+    it("ends the session at its maximum age however often it is refreshed", async () => {
+      let { tokens } = await signIn();
+
+      for (let day = 5; day < 30; day += 5) {
+        advanceClock(5 * DAY);
+        ({ tokens } = await authService.refresh(tokens.refreshToken));
+      }
+      advanceClock(5 * DAY); // day 30
+
+      await expect(authService.refresh(tokens.refreshToken)).rejects.toMatchObject({
+        code: "INVALID_REFRESH_TOKEN",
+      });
+    });
+
+    it("stops working after logout-all and after a password reset", async () => {
+      const first = await signIn();
+      await authService.logoutAll(first.user.id);
+      await expect(authService.refresh(first.tokens.refreshToken)).rejects.toMatchObject({
+        statusCode: 401,
+      });
+
+      const second = await authService.login({ email: signupInput.email, password: PASSWORD });
+      await authService.forgotPassword(signupInput.email);
+      await authService.resetPassword(lastResetToken(mailer.sendPasswordReset), NEW_PASSWORD);
+      await expect(authService.refresh(second.tokens.refreshToken)).rejects.toMatchObject({
+        statusCode: 401,
+      });
+    });
+  });
+
   describe("logoutAll", () => {
     it("invalidates every token issued before", async () => {
       await createVerifiedUser();
@@ -569,10 +647,10 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
 
       const user = await findUser();
       expect(user?.tokenVersion).toBe(1);
-      expect(verifyAuthToken(first.token).ver).not.toBe(user?.tokenVersion);
+      expect(verifyAuthToken(first.tokens.accessToken).ver).not.toBe(user?.tokenVersion);
 
       const next = await authService.login({ email: signupInput.email, password: PASSWORD });
-      expect(verifyAuthToken(next.token).ver).toBe(1);
+      expect(verifyAuthToken(next.tokens.accessToken).ver).toBe(1);
     });
 
     it("rejects an unknown user", async () => {

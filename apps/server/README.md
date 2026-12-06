@@ -50,7 +50,7 @@ any failure — there are no defaults for the security-sensitive keys.
 | `NODE_ENV` | **yes** | — | `development` / `production` / `test`. No default, so a production deploy can't silently run as development. |
 | `PORT` | no | `5011` | Target of the client's Vite `/api` dev proxy (see `apps/client/vite.config.ts`). |
 | `MONGODB_URI` | yes | — | e.g. `mongodb://127.0.0.1:27017` |
-| `JWT_SECRET` | yes | — | At least 32 characters. Signs the session JWT. |
+| `JWT_SECRET` | yes | — | At least 32 characters. Signs the access and refresh JWTs. |
 | `TOKEN_HASH_SECRET` | no | derived from `JWT_SECRET` (HKDF) | 32+ characters. Key for hashing stored verification codes and reset tokens; set it to rotate `JWT_SECRET` without invalidating pending codes/links. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
 | `TRUST_PROXY` | no | `false` | Express `trust proxy` setting (`false`, `1`, `true`, `loopback`, or an IP/CIDR). Set it to the real proxy hop count only when a proxy sits in front; otherwise clients can spoof their IP and bypass rate limits. |
@@ -78,12 +78,12 @@ src/
 │   └── memory/              # in-memory Database + UserRepository (tests, reference adapter)
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
-│   ├── auth.controllers.ts  # thin HTTP layer; sets/clears the auth cookie
+│   ├── auth.controllers.ts  # thin HTTP layer; sets/clears the session cookies
 │   ├── auth.services.ts     # createAuthService({ users, mailer, clientUrl, passwordHasher, breachChecker })
 │   ├── auth.mailer.ts       # AuthMailer interface + default impl over email/senders.ts
 │   ├── user.entity.ts       # database-neutral User type
 │   ├── user.repository.ts   # UserRepository port + EmailTakenError
-│   ├── auth.tokens.ts       # verification code, JWT sign/verify, cookie helpers
+│   ├── auth.tokens.ts       # verification code, access/refresh JWTs, cookie helpers
 │   ├── auth.mappers.ts      # toPublicUser
 │   ├── auth.constants.ts    # TTLs, cookie age, send policy
 │   ├── auth.schemas.ts      # request schemas (field rules come from @repo/shared)
@@ -138,8 +138,9 @@ Implemented in `auth.services.ts`:
 - **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
 - **Resend verification** → generic response for unknown/verified emails; for an unverified account issues a fresh code (resets the 5-attempt counter) at most once a minute and 5 times an hour, signup included (`VERIFICATION_CODE_SEND_POLICY`), otherwise `429 RESEND_LIMITED`. Enforced atomically by `UserRepository.issueVerificationCode`, so resending can't be used to get unlimited guesses.
 - **Login** → verify the password with the injected `PasswordHasher` (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → if the stored hash is legacy bcrypt or uses older argon2 parameters, rehash it (`UserRepository.replacePasswordHash`, best effort) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the auth cookie → update `lastLogin`.
-- **Logout** → controller calls `clearAuthCookie(res)` (this device only; the JWT itself stays valid until it expires).
-- **Logout all devices** (`POST /logout-all`, `requireAuth`-guarded) → bump `tokenVersion` (every issued JWT stops working) → clear the cookie.
+- **Refresh** (`POST /refresh`) → verify the refresh JWT from its cookie → load the user, require `isVerified` and a matching `tokenVersion` → issue a new access + refresh pair (the session start carries over). Any failure → `401 INVALID_REFRESH_TOKEN`, and both cookies are cleared.
+- **Logout** → controller calls `clearSessionCookies(res)` (this device only; tokens are stateless, so a copied refresh token stays valid until it expires).
+- **Logout all devices** (`POST /logout-all`, `requireAuth`-guarded) → bump `tokenVersion` (every issued access and refresh token stops working) → clear the cookies.
 - **Forgot password** → the controller calls `requestPasswordReset`, which answers immediately with the same message for every email and runs the work in the background (so response time doesn't reveal registered emails) → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
 - **Reset password** → look up by hashed token → reject breached passwords (the token stays usable) → argon2id hash the new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
@@ -150,9 +151,12 @@ sees the `User` entity. Public user shape is normalized via `toPublicUser` in
 
 ### JWT / cookies
 
-- JWT signing/verification and the cookie helpers live in `auth.tokens.ts`. The payload is `{ userId, ver }`, signed with `JWT_SECRET` using HS256 only, with `iss`/`aud` (`JWT_ISSUER`/`JWT_AUDIENCE` in `auth.constants.ts`) checked on verify.
-- Delivered as an httpOnly cookie, `sameSite: "strict"`, `path: "/"`, 1-day max age. In production it is `__Host-token` and `Secure`; elsewhere `token` (plain HTTP can't use the `__Host-` prefix). `clearAuthCookie` clears it with the same attributes.
-- `requireAuth` reads the cookie only (`readAuthCookie`) — there is no `Authorization` header support. It calls `verifyAuthToken` and rejects the token when `ver` does not match `User.tokenVersion`; password resets and logout-all increment that version, so previously issued JWTs stop working immediately.
+- Sessions are **stateless**: two JWTs, nothing stored server-side. Signing/verification and the cookie helpers live in `auth.tokens.ts`; both are HS256 only with `iss` checked.
+- **Access token** — payload `{ userId, ver }`, audience `JWT_AUDIENCE`, 15 minutes (`ACCESS_TOKEN_TTL_MS`). Cookie: httpOnly, `sameSite: "strict"`, `path: "/"`; `__Host-token` + `Secure` in production, `token` elsewhere (plain HTTP can't use the `__Host-` prefix).
+- **Refresh token** — payload `{ userId, ver, sst }` (`sst` = session start), audience `JWT_AUDIENCE:refresh` so neither token kind is accepted as the other. Each refresh issues a new one valid for 7 days (`REFRESH_TOKEN_TTL_MS`, so idle sessions end), never past 30 days after login (`SESSION_MAX_AGE_MS`). Cookie: httpOnly, `sameSite: "strict"`, `path: /api/v1/auth` (`AUTH_BASE_PATH`) so it reaches only the auth routes; `__Secure-refresh` in production (`__Host-` would force `path: /`), `refresh` elsewhere.
+- `setSessionCookies` / `clearSessionCookies` set and clear both with matching attributes.
+- **Trade-off:** without stored sessions, one device can't be revoked on its own. `tokenVersion` (logout-all, password reset) ends every session at once. To revoke single devices, add a session table and store a hash of each refresh token.
+- `requireAuth` reads the access cookie only (`readAuthCookie`) — there is no `Authorization` header support. Every rejection is `401 UNAUTHENTICATED`, which the client answers with one `/refresh` and a retry. It calls `verifyAuthToken` and rejects the token when `ver` does not match `User.tokenVersion`; password resets and logout-all increment that version, so previously issued JWTs stop working immediately.
 
 ### Health & request IDs
 
@@ -184,13 +188,13 @@ paths do not depend on email delivery succeeding.
 - CORS pinned to `CLIENT_URL` with `credentials: true` (required for the cookie).
 - `mongo-sanitize` strips `$`-prefixed keys from `req.body` / `req.params` / `req.query`.
 - `apiLimiter` (`express-rate-limit`): 100 requests / 15 minutes on `/api`.
-- `authLimiters` (one counter per route, tune in `rateLimiter.ts`): per IP — signup 5/hour, login 20, verify-email 10, resend-verification 5, forgot-password 5, reset-password 10 (per 15 min); per target email (any IP) — login 10, resend-verification 3, forgot-password 3 (per 15 min). Stores are in-memory unless `REDIS_URL` is set (`rateLimitStore.ts`; each limiter gets its own key prefix). With Redis, a Redis outage lets requests through (`passOnStoreError`) rather than failing every call.
+- `authLimiters` (one counter per route, tune in `rateLimiter.ts`): per IP — signup 5/hour, login 20, verify-email 10, resend-verification 5, forgot-password 5, reset-password 10, refresh 60 (per 15 min); per target email (any IP) — login 10, resend-verification 3, forgot-password 3 (per 15 min). Stores are in-memory unless `REDIS_URL` is set (`rateLimitStore.ts`; each limiter gets its own key prefix). With Redis, a Redis outage lets requests through (`passOnStoreError`) rather than failing every call.
 - Rate limits key on the client IP, which is only trustworthy when `TRUST_PROXY` matches the real number of proxies (default `false`).
 - Passwords are hashed with argon2id (`@node-rs/argon2`, native and async, OWASP parameters) behind the `PasswordHasher` interface (`shared/crypto/passwordHasher.ts`), so bcrypt's CPU cost no longer blocks the event loop.
 - Account enumeration: login uses a dummy hash for unknown emails, and forgot-password responds before doing any work. Two accepted UX trade-offs remain: signup answers `409 EMAIL_TAKEN`, and resend answers `429 RESEND_LIMITED` only for real unverified accounts. Both routes are rate limited per IP and per email. If you need full non-enumeration, make signup always answer "check your email" and email the existing owner instead.
 - Zod schemas (from `@repo/shared`) cap every input (name 100 chars, email 254, password 128 bytes, reset token = 43-char base64url); JSON bodies are capped at 10kb. Malformed JSON → `400 INVALID_JSON`, oversized body → `413 PAYLOAD_TOO_LARGE`.
 - Logs never contain the auth cookie, `set-cookie`, `authorization`, or the reset token in `/reset-password/:token` (`LOG_REDACT_PATHS` in `config/logger.ts`, URL masking in `httpLogger.ts`).
-- JWT in an httpOnly cookie only.
+- Access and refresh JWTs in httpOnly cookies only.
 - Reset and verification tokens are stored as HMAC-SHA256 hashes, never plaintext.
 - **CSRF / same-site deployment:** state-changing requests are protected by the `sameSite: "strict"` auth cookie, which means the client and API must be deployed on the same site. If they ever live on different sites, do not relax the cookie alone — add a double-submit CSRF token (a non-httpOnly cookie plus a matching `x-csrf-token` header validated on state-changing routes).
 

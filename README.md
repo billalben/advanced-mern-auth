@@ -27,7 +27,7 @@ client talks to the server exclusively over `/api/v1/auth/*`.
 - Login with argon2id-hashed credentials (older bcrypt hashes are upgraded on the next login); unverified accounts are sent to the verification page instead of receiving a session.
 - Forgot-password flow with a single-use reset token (30-minute TTL).
 - Reset-password confirmation email.
-- Persistent session via httpOnly JWT cookie (`sameSite: "strict"`, `secure` in production only).
+- Stateless sessions: a 15-minute access JWT plus a refresh JWT (7 days sliding, 30 days max), both in httpOnly `sameSite: "strict"` cookies. The client refreshes silently when the access token expires.
 - Logout, and "log out of all devices" (invalidates every issued session).
 - `checkAuth` endpoint + React Query cache as the single source of truth on the client.
 - Server hardening: Helmet, CORS pinned to `CLIENT_URL` with credentials, mongo-sanitize, JSON parsing, cookie parsing, request IDs in logs (with cookies and reset tokens redacted), size limits on every input, and rate limiting (100 req / 15 min on `/api`, plus per-route and per-account limits on sensitive auth routes; optional Redis store for several instances).

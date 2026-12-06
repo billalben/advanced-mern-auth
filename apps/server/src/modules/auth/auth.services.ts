@@ -13,7 +13,13 @@ import {
   UNVERIFIED_ACCOUNT_TTL_MS,
   VERIFICATION_CODE_SEND_POLICY,
 } from "./auth.constants";
-import { createVerificationCode, signAuthToken } from "./auth.tokens";
+import {
+  createVerificationCode,
+  signAuthToken,
+  signRefreshToken,
+  verifyRefreshToken,
+  type SessionTokens,
+} from "./auth.tokens";
 import { toPublicUser } from "./auth.mappers";
 import type { AuthMailer } from "./auth.mailer";
 import type { User } from "./user.entity";
@@ -40,8 +46,8 @@ const hashesMatch = (a: string, b: string): boolean => {
 const emailTaken = (): AppError =>
   AppError.conflict("User already exists", "EMAIL_TAKEN");
 
-const issueToken = (user: User): string =>
-  signAuthToken(user.id, user.tokenVersion);
+const invalidRefreshToken = (): AppError =>
+  AppError.unauthorized("Session expired. Please log in again", "INVALID_REFRESH_TOKEN");
 
 export const createAuthService = ({
   users,
@@ -56,6 +62,19 @@ export const createAuthService = ({
   let dummyPasswordHash: Promise<string> | undefined;
   const getDummyPasswordHash = (): Promise<string> =>
     (dummyPasswordHash ??= passwordHasher.hash(randomBytes(16).toString("hex")));
+
+  /**
+   * Access + refresh tokens for `user`. `sessionStartedAt` is the login time;
+   * refreshes carry it over so a session can't outlive `SESSION_MAX_AGE_MS`.
+   */
+  const issueTokens = (user: User, sessionStartedAt: Date): SessionTokens => {
+    const refresh = signRefreshToken(user.id, user.tokenVersion, sessionStartedAt, now());
+    return {
+      accessToken: signAuthToken(user.id, user.tokenVersion),
+      refreshToken: refresh.token,
+      refreshTokenMaxAgeMs: refresh.maxAgeMs,
+    };
+  };
 
   /** Hashes a new password after rejecting ones known from data breaches. */
   const hashNewPassword = async (password: string): Promise<string> => {
@@ -164,7 +183,7 @@ export const createAuthService = ({
       "Background welcome email failed",
     );
 
-    return { user: toPublicUser(verified), token: issueToken(verified) };
+    return { user: toPublicUser(verified), tokens: issueTokens(verified, now()) };
   };
 
   const resendVerification = async (email: string): Promise<void> => {
@@ -228,7 +247,7 @@ export const createAuthService = ({
     }
 
     const updated = (await users.recordLogin(user.id, now())) ?? user;
-    return { user: toPublicUser(updated), token: issueToken(updated) };
+    return { user: toPublicUser(updated), tokens: issueTokens(updated, now()) };
   };
 
   /**
@@ -287,6 +306,33 @@ export const createAuthService = ({
     );
   };
 
+  /**
+   * Exchanges a valid refresh token for new access + refresh tokens. Stateless:
+   * nothing is stored, so the only way to invalidate refresh tokens early is
+   * bumping `tokenVersion` (logout-all, password reset), which ends every
+   * session of the user.
+   */
+  const refresh = async (refreshToken: string | undefined): Promise<AuthResult> => {
+    if (!refreshToken) throw invalidRefreshToken();
+
+    let payload: { userId: string; ver: number; sst: number };
+    try {
+      payload = verifyRefreshToken(refreshToken, now());
+    } catch {
+      throw invalidRefreshToken();
+    }
+
+    const user = await users.findById(payload.userId);
+    if (!user || !user.isVerified || user.tokenVersion !== payload.ver) {
+      throw invalidRefreshToken();
+    }
+
+    return {
+      user: toPublicUser(user),
+      tokens: issueTokens(user, new Date(payload.sst * 1000)),
+    };
+  };
+
   const checkAuth = async (userId: string): Promise<{ user: PublicUser }> => {
     const user = await users.findById(userId);
     if (!user) throw AppError.unauthorized("User not found");
@@ -313,6 +359,7 @@ export const createAuthService = ({
     resetPassword,
     checkAuth,
     logoutAll,
+    refresh,
     purgeStaleUnverified,
   };
 };

@@ -2,9 +2,11 @@ import jwt from "jsonwebtoken";
 import { describe, expect, it } from "vitest";
 import { env } from "../../src/config/env";
 import {
-  AUTH_COOKIE_MAX_AGE_MS,
+  ACCESS_TOKEN_TTL_MS,
   JWT_AUDIENCE,
   JWT_ISSUER,
+  REFRESH_TOKEN_TTL_MS,
+  SESSION_MAX_AGE_MS,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
 import {
@@ -12,9 +14,13 @@ import {
   createVerificationCode,
   getAuthCookieName,
   getAuthCookieOptions,
+  getRefreshCookieName,
+  getRefreshCookieOptions,
   setAuthCookie,
   signAuthToken,
+  signRefreshToken,
   verifyAuthToken,
+  verifyRefreshToken,
 } from "../../src/modules/auth/auth.tokens";
 import { hashToken } from "../../src/shared/crypto/hashToken";
 import { createFakeResponse } from "../helpers/fakes";
@@ -100,7 +106,7 @@ describe("auth cookie", () => {
       secure: false,
       sameSite: "strict",
       path: "/",
-      maxAge: AUTH_COOKIE_MAX_AGE_MS,
+      maxAge: ACCESS_TOKEN_TTL_MS,
     });
   });
 
@@ -126,5 +132,53 @@ describe("auth cookie", () => {
       path: "/",
     });
     expect(getAuthCookieName(false)).toBe("token");
+  });
+
+  it("uses a Secure __Secure- refresh cookie scoped to the auth routes in production", () => {
+    expect(getRefreshCookieName(true)).toBe("__Secure-refresh");
+    expect(getRefreshCookieOptions(true)).toEqual({
+      httpOnly: true,
+      secure: true,
+      sameSite: "strict",
+      path: "/api/v1/auth",
+    });
+    expect(getRefreshCookieName(false)).toBe("refresh");
+  });
+});
+
+describe("refresh tokens", () => {
+  const start = new Date("2026-01-01T00:00:00.000Z");
+  const at = (ms: number) => new Date(start.getTime() + ms);
+
+  it("round-trips the user id, token version, and session start", () => {
+    const { token, maxAgeMs } = signRefreshToken("user-1", 2, start, start);
+
+    expect(maxAgeMs).toBe(REFRESH_TOKEN_TTL_MS);
+    expect(verifyRefreshToken(token, at(60_000))).toEqual({
+      userId: "user-1",
+      ver: 2,
+      sst: start.getTime() / 1000,
+    });
+  });
+
+  it("expires after its TTL", () => {
+    const { token } = signRefreshToken("user-1", 0, start, start);
+    expect(() => verifyRefreshToken(token, at(REFRESH_TOKEN_TTL_MS + 1_000))).toThrow();
+  });
+
+  it("never outlives the session's maximum age", () => {
+    const nearEnd = at(SESSION_MAX_AGE_MS - 60_000);
+    const { token, maxAgeMs } = signRefreshToken("user-1", 0, start, nearEnd);
+
+    expect(maxAgeMs).toBe(60_000);
+    expect(() => verifyRefreshToken(token, at(SESSION_MAX_AGE_MS))).toThrow();
+  });
+
+  it("keeps access and refresh tokens apart", () => {
+    const refresh = signRefreshToken("user-1", 0, new Date(), new Date()).token;
+    const access = signAuthToken("user-1", 0);
+
+    expect(() => verifyAuthToken(refresh)).toThrow();
+    expect(() => verifyRefreshToken(access, new Date())).toThrow();
   });
 });

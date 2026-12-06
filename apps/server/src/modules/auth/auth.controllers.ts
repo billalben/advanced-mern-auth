@@ -10,7 +10,11 @@ import type {
 } from "./auth.schemas";
 import { ok, created, fail } from "../../shared/http/response";
 import { getValidated } from "../../shared/middlewares/validate";
-import { clearAuthCookie, setAuthCookie } from "./auth.tokens";
+import {
+  clearSessionCookies,
+  readRefreshCookie,
+  setSessionCookies,
+} from "./auth.tokens";
 
 export const createAuthController = (service: AuthService) => ({
   signup: async (req: Request, res: Response): Promise<void> => {
@@ -21,15 +25,15 @@ export const createAuthController = (service: AuthService) => ({
 
   verifyEmail: async (req: Request, res: Response): Promise<void> => {
     const { body } = getValidated<{ body: VerifyEmailInput }>(req);
-    const { user, token } = await service.verifyEmail(body.email, body.code);
-    setAuthCookie(res, token);
+    const { user, tokens } = await service.verifyEmail(body.email, body.code);
+    setSessionCookies(res, tokens);
     ok(res, user, "Email verified successfully");
   },
 
   login: async (req: Request, res: Response): Promise<void> => {
     const { body } = getValidated<{ body: LoginInput }>(req);
-    const { user, token } = await service.login(body);
-    setAuthCookie(res, token);
+    const { user, tokens } = await service.login(body);
+    setSessionCookies(res, tokens);
     ok(res, user, "Logged in successfully");
   },
 
@@ -43,8 +47,28 @@ export const createAuthController = (service: AuthService) => ({
     );
   },
 
+  /**
+   * Swaps the refresh cookie for new access + refresh cookies. Called by the
+   * client's axios interceptor when a request fails with `UNAUTHENTICATED`.
+   */
+  refresh: async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { user, tokens } = await service.refresh(readRefreshCookie(req));
+      setSessionCookies(res, tokens);
+      ok(res, user, "Session refreshed");
+    } catch (error) {
+      // A refresh token that no longer works is useless; drop both cookies.
+      clearSessionCookies(res);
+      throw error;
+    }
+  },
+
+  /**
+   * Clears this device's cookies. Refresh tokens are stateless, so a copy of
+   * one stays valid until it expires; use logout-all to end every session.
+   */
   logout: (_req: Request, res: Response): void => {
-    clearAuthCookie(res);
+    clearSessionCookies(res);
     ok(res, null, "Logged out successfully");
   },
 
@@ -54,7 +78,7 @@ export const createAuthController = (service: AuthService) => ({
       return;
     }
     await service.logoutAll(req.userId);
-    clearAuthCookie(res);
+    clearSessionCookies(res);
     ok(res, null, "Logged out of all devices");
   },
 

@@ -94,5 +94,7 @@ export const authLimiters = {
   resendVerificationByEmail: createEmailLimiter("resend-email", 15 * MINUTE, 3),
   forgotPassword: createLimiter({ name: "forgot", windowMs: 15 * MINUTE, max: 5 }),
   forgotPasswordByEmail: createEmailLimiter("forgot-email", 15 * MINUTE, 3),
+  // Clients refresh about every 15 minutes per open tab; generous for shared IPs.
+  refresh: createLimiter({ name: "refresh", windowMs: 15 * MINUTE, max: 60 }),
   resetPassword: createLimiter({ name: "reset", windowMs: 15 * MINUTE, max: 10 }),
 } satisfies Record<string, RateLimitRequestHandler>;
