@@ -28,6 +28,10 @@ export class DisabledEmailProvider implements EmailProvider {
       return;
     }
 
-    logger.warn({ to, subject: message.subject }, "Email disabled; not sent");
+    // Outside development, don't put recipient addresses (PII) in the logs.
+    logger.warn(
+      { recipients: to.length, subject: message.subject },
+      "Email disabled; not sent",
+    );
   }
 }

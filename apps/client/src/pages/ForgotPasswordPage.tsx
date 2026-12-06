@@ -1,10 +1,11 @@
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import Input from "../components/Input";
 import { ArrowLeft, Loader, Mail } from "lucide-react";
 import { Link } from "react-router-dom";
 import toast from "react-hot-toast";
+import { EMAIL_MAX_LENGTH } from "../features/auth/validation";
 import { useForgotPasswordMutation } from "../features/auth/mutations";
 import { useBackendStatus } from "../features/health/useBackendStatus";
 
@@ -50,6 +51,7 @@ const ForgotPasswordPage = () => {
               label="Email Address"
               placeholder="Email Address"
               autoComplete="email"
+              maxLength={EMAIL_MAX_LENGTH}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required

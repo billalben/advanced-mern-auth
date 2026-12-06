@@ -1,26 +1,18 @@
-import type { Request } from "express";
+import type { PublicUserOf } from "@repo/shared";
+import type { SessionTokens } from "./auth.tokens";
 
-export interface AuthedRequestBody {
+/** Parsed request data stored by `validateAll` (read via `getValidated`). */
+export interface ValidatedRequestData {
   body?: unknown;
   params?: unknown;
   query?: unknown;
-  userId?: string;
 }
 
-export type AuthedRequest = Request & {
-  validated?: AuthedRequestBody;
-};
+/** The user as the API exposes it (shape shared with the client). */
+export type PublicUser = PublicUserOf<Date>;
 
-export interface PublicUser {
-  id: string;
-  email: string;
-  name: string;
-  isVerified: boolean;
-  createdAt: Date;
-  lastLogin: Date;
-}
-
+/** A signed-in user plus the access/refresh tokens the controller sets as cookies. */
 export interface AuthResult {
   user: PublicUser;
-  token: string;
+  tokens: SessionTokens;
 }

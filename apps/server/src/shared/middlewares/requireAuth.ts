@@ -1,40 +1,47 @@
-import type { Request, Response, NextFunction } from "express";
+import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { AppError } from "../errors/AppError";
 import {
+  readAuthCookie,
   verifyAuthToken,
   type AuthTokenPayload,
 } from "../../modules/auth/auth.tokens";
-import { User } from "../../modules/auth/models/user.model";
+import type { UserRepository } from "../../modules/auth/user.repository";
 
-export const requireAuth = async (
-  req: Request,
-  _res: Response,
-  next: NextFunction,
-): Promise<void> => {
-  const token = req.cookies?.token;
+// Every rejection here carries this code; the client answers it by calling
+// `/refresh` once and retrying the request.
+const UNAUTHENTICATED = "UNAUTHENTICATED";
 
-  if (!token) {
-    throw AppError.unauthorized("Unauthorized - no token provided");
-  }
+/**
+ * Reads the JWT from the auth cookie (`AUTH_COOKIE_NAME`) and rejects it unless its `ver`
+ * claim matches the user's current `tokenVersion`.
+ */
+export const createRequireAuth =
+  (users: UserRepository): RequestHandler =>
+  async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    const token = readAuthCookie(req);
 
-  let decoded: AuthTokenPayload;
+    if (!token) {
+      throw AppError.unauthorized("Unauthorized - no token provided", UNAUTHENTICATED);
+    }
 
-  try {
-    decoded = verifyAuthToken(token);
-  } catch {
-    throw AppError.unauthorized("Unauthorized - invalid token");
-  }
+    let decoded: AuthTokenPayload;
 
-  if (!decoded?.userId) {
-    throw AppError.unauthorized("Unauthorized - invalid token");
-  }
+    try {
+      decoded = verifyAuthToken(token);
+    } catch {
+      throw AppError.unauthorized("Unauthorized - invalid token", UNAUTHENTICATED);
+    }
 
-  const user = await User.findById(decoded.userId).select("tokenVersion");
+    if (!decoded?.userId) {
+      throw AppError.unauthorized("Unauthorized - invalid token", UNAUTHENTICATED);
+    }
 
-  if (!user || decoded.ver !== (user.tokenVersion ?? 0)) {
-    throw AppError.unauthorized("Unauthorized - session expired");
-  }
+    const user = await users.findById(decoded.userId);
 
-  req.userId = decoded.userId;
-  next();
-};
+    if (!user || decoded.ver !== user.tokenVersion) {
+      throw AppError.unauthorized("Unauthorized - session expired", UNAUTHENTICATED);
+    }
+
+    req.userId = decoded.userId;
+    next();
+  };

@@ -1,10 +1,11 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app";
+import { createContainer } from "../../src/container";
 
 // No database connection in this file: the server must still answer, with
 // 503s for anything that needs MongoDB.
-const app = createApp();
+const app = createApp(createContainer());
 
 describe("when MongoDB is unreachable", () => {
   it("still serves routes that don't need the database", async () => {
@@ -25,7 +26,7 @@ describe("when MongoDB is unreachable", () => {
     const started = Date.now();
 
     const res = await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: "user@example.com", password: "Password1!" })
       .expect(503);
 
@@ -36,6 +37,6 @@ describe("when MongoDB is unreachable", () => {
     // Not waiting on Mongoose's 10s query buffering.
     expect(Date.now() - started).toBeLessThan(2_000);
 
-    await request(app).get("/api/auth/check-auth").expect(503);
+    await request(app).get("/api/v1/auth/check-auth").expect(503);
   });
 });

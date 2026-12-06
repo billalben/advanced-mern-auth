@@ -17,21 +17,18 @@ vi.mock("../../src/shared/middlewares/security/rateLimiter", () => {
     _res: unknown,
     next: () => void,
   ): void => next();
-  return { apiLimiter: passThrough, authLimiter: passThrough };
+  return {
+    apiLimiter: passThrough,
+    authLimiters: new Proxy({}, { get: () => passThrough }),
+  };
 });
-
-vi.mock("../../src/modules/auth/email/senders", () => ({
-  sendVerificationEmail: vi.fn().mockResolvedValue(undefined),
-  sendWelcomeEmail: vi.fn().mockResolvedValue(undefined),
-  sendPasswordResetEmail: vi.fn().mockResolvedValue(undefined),
-  sendResetSuccessEmail: vi.fn().mockResolvedValue(undefined),
-}));
 
 import { createApp } from "../../src/app";
 import { env } from "../../src/config/env";
-import * as senders from "../../src/modules/auth/email/senders";
+import { createContainer } from "../../src/container";
 import { resetTestDb, startTestDb, stopTestDb } from "../helpers/db";
 import { lastResetToken, lastVerificationCode } from "../helpers/email";
+import { createFakeMailer } from "../helpers/mailer";
 
 const PASSWORD = "Password1!";
 const NEW_PASSWORD = "NewPassword2@";
@@ -42,7 +39,8 @@ const signupBody = {
   password: PASSWORD,
 };
 
-const app = createApp();
+const mailer = createFakeMailer();
+const app = createApp(createContainer({ mailer }));
 
 const getSetCookie = (headers: Record<string, unknown>): string => {
   const raw = headers["set-cookie"] as string | string[] | undefined;
@@ -63,10 +61,10 @@ afterAll(async () => {
   await stopTestDb();
 });
 
-describe("POST /api/auth/signup", () => {
+describe("POST /api/v1/auth/signup", () => {
   it("returns a validation envelope with field paths for invalid input", async () => {
     const res = await request(app)
-      .post("/api/auth/signup")
+      .post("/api/v1/auth/signup")
       .send({ name: "", email: "not-an-email", password: "short" })
       .expect(400);
 
@@ -84,7 +82,7 @@ describe("POST /api/auth/signup", () => {
 
   it("creates an unverified user and sends a verification email", async () => {
     const res = await request(app)
-      .post("/api/auth/signup")
+      .post("/api/v1/auth/signup")
       .send(signupBody)
       .expect(201);
 
@@ -94,7 +92,7 @@ describe("POST /api/auth/signup", () => {
       data: { name: signupBody.name, email: signupBody.email },
     });
     expect(res.body.data).not.toHaveProperty("password");
-    expect(senders.sendVerificationEmail).toHaveBeenCalledWith(
+    expect(mailer.sendVerification).toHaveBeenCalledWith(
       signupBody.email,
       expect.stringMatching(/^\d{6}$/),
     );
@@ -102,22 +100,22 @@ describe("POST /api/auth/signup", () => {
 
   it("normalizes email case and rejects duplicate accounts", async () => {
     await request(app)
-      .post("/api/auth/signup")
+      .post("/api/v1/auth/signup")
       .send({ ...signupBody, email: "User@Example.com" })
       .expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
-    await request(app).post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
+    await request(app).post("/api/v1/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 
     await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: "user@example.com", password: PASSWORD })
       .expect(200);
 
     const duplicate = await request(app)
-      .post("/api/auth/signup")
+      .post("/api/v1/auth/signup")
       .send({ ...signupBody, email: "USER@example.com" })
       .expect(409);
 
@@ -131,13 +129,13 @@ describe("POST /api/auth/signup", () => {
 describe("signup → verify → check-auth", () => {
   it("sets an httpOnly cookie and returns the user from check-auth", async () => {
     const agent = request.agent(app);
-    await agent.post("/api/auth/signup").send(signupBody).expect(201);
+    await agent.post("/api/v1/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
     const verify = await agent
-      .post("/api/auth/verify-email")
+      .post("/api/v1/auth/verify-email")
       .send({ email: signupBody.email, code })
       .expect(200);
 
@@ -154,7 +152,7 @@ describe("signup → verify → check-auth", () => {
     });
     expect(verify.body.data).not.toHaveProperty("password");
 
-    const me = await agent.get("/api/auth/check-auth").expect(200);
+    const me = await agent.get("/api/v1/auth/check-auth").expect(200);
     expect(me.body).toMatchObject({
       success: true,
       data: { email: signupBody.email, isVerified: true },
@@ -163,7 +161,7 @@ describe("signup → verify → check-auth", () => {
 
   it("rejects check-auth without a token", async () => {
     const res = await request(app)
-      .get("/api/auth/check-auth")
+      .get("/api/v1/auth/check-auth")
       .expect(401);
 
     expect(res.body).toMatchObject({
@@ -174,7 +172,7 @@ describe("signup → verify → check-auth", () => {
 
   it("rejects tampered tokens, tokens without a user id, and tokens for missing users", async () => {
     await request(app)
-      .get("/api/auth/check-auth")
+      .get("/api/v1/auth/check-auth")
       .set("Cookie", "token=not-a-jwt")
       .expect(401);
 
@@ -182,7 +180,7 @@ describe("signup → verify → check-auth", () => {
       expiresIn: "1d",
     });
     await request(app)
-      .get("/api/auth/check-auth")
+      .get("/api/v1/auth/check-auth")
       .set("Cookie", `token=${withoutUserId}`)
       .expect(401);
 
@@ -193,16 +191,16 @@ describe("signup → verify → check-auth", () => {
     );
 
     await request(app)
-      .get("/api/auth/check-auth")
+      .get("/api/v1/auth/check-auth")
       .set("Cookie", `token=${token}`)
       .expect(401);
   });
 });
 
-describe("POST /api/auth/resend-verification", () => {
+describe("POST /api/v1/auth/resend-verification", () => {
   it("returns the same generic response for unknown emails", async () => {
     const res = await request(app)
-      .post("/api/auth/resend-verification")
+      .post("/api/v1/auth/resend-verification")
       .send({ email: "nobody@example.com" })
       .expect(200);
 
@@ -210,27 +208,28 @@ describe("POST /api/auth/resend-verification", () => {
       success: true,
       message: "If an account with that email is unverified, a new code has been sent",
     });
-    expect(senders.sendVerificationEmail).not.toHaveBeenCalled();
+    expect(mailer.sendVerification).not.toHaveBeenCalled();
   });
 
-  it("issues a new code for an unverified account", async () => {
-    await request(app).post("/api/auth/signup").send(signupBody).expect(201);
+  it("answers 429 RESEND_LIMITED when a code was just sent", async () => {
+    await request(app).post("/api/v1/auth/signup").send(signupBody).expect(201);
 
-    await request(app)
-      .post("/api/auth/resend-verification")
+    const res = await request(app)
+      .post("/api/v1/auth/resend-verification")
       .send({ email: signupBody.email })
-      .expect(200);
+      .expect(429);
 
-    expect(senders.sendVerificationEmail).toHaveBeenCalledTimes(2);
+    expect(res.body).toMatchObject({ success: false, code: "RESEND_LIMITED" });
+    expect(mailer.sendVerification).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("POST /api/auth/login", () => {
+describe("POST /api/v1/auth/login", () => {
   it("blocks login until the email is verified", async () => {
-    await request(app).post("/api/auth/signup").send(signupBody).expect(201);
+    await request(app).post("/api/v1/auth/signup").send(signupBody).expect(201);
 
     const res = await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: signupBody.email, password: PASSWORD })
       .expect(403);
 
@@ -246,63 +245,111 @@ describe("POST /api/auth/login", () => {
 describe("password reset", () => {
   it("does not reveal whether an account exists", async () => {
     const res = await request(app)
-      .post("/api/auth/forgot-password")
+      .post("/api/v1/auth/forgot-password")
       .send({ email: "nobody@example.com" })
       .expect(200);
 
     expect(res.body).toMatchObject({ success: true });
-    expect(senders.sendPasswordResetEmail).not.toHaveBeenCalled();
+    expect(mailer.sendPasswordReset).not.toHaveBeenCalled();
+  });
+
+  it("answers the same way for a registered email", async () => {
+    await request(app).post("/api/v1/auth/signup").send(signupBody).expect(201);
+
+    const unknown = await request(app)
+      .post("/api/v1/auth/forgot-password")
+      .send({ email: "nobody@example.com" })
+      .expect(200);
+    const known = await request(app)
+      .post("/api/v1/auth/forgot-password")
+      .send({ email: signupBody.email })
+      .expect(200);
+
+    expect(known.body).toEqual(unknown.body);
+    // Let the background work finish so it can't leak into the next test.
+    await vi.waitFor(() => expect(mailer.sendPasswordReset).toHaveBeenCalled());
   });
 
   it("resets the password and invalidates the previous session", async () => {
     const agent = request.agent(app);
-    await agent.post("/api/auth/signup").send(signupBody).expect(201);
+    await agent.post("/api/v1/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
-    await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
-    await agent.get("/api/auth/check-auth").expect(200);
+    await agent.post("/api/v1/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
+    await agent.get("/api/v1/auth/check-auth").expect(200);
 
     await request(app)
-      .post("/api/auth/forgot-password")
+      .post("/api/v1/auth/forgot-password")
       .send({ email: signupBody.email })
       .expect(200);
 
+    // The reset is prepared in the background after the response.
+    await vi.waitFor(() => expect(mailer.sendPasswordReset).toHaveBeenCalled());
     const resetToken = lastResetToken(
-      vi.mocked(senders.sendPasswordResetEmail),
+      mailer.sendPasswordReset,
     );
     await request(app)
-      .post(`/api/auth/reset-password/${resetToken}`)
+      .post(`/api/v1/auth/reset-password/${resetToken}`)
       .send({ password: NEW_PASSWORD })
       .expect(200);
 
-    await agent.get("/api/auth/check-auth").expect(401);
+    await agent.get("/api/v1/auth/check-auth").expect(401);
     await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: signupBody.email, password: PASSWORD })
       .expect(401);
     await request(app)
-      .post("/api/auth/login")
+      .post("/api/v1/auth/login")
       .send({ email: signupBody.email, password: NEW_PASSWORD })
       .expect(200);
   });
 });
 
-describe("POST /api/auth/logout", () => {
+describe("POST /api/v1/auth/logout", () => {
   it("clears the auth cookie", async () => {
     const agent = request.agent(app);
-    await agent.post("/api/auth/signup").send(signupBody).expect(201);
+    await agent.post("/api/v1/auth/signup").send(signupBody).expect(201);
 
     const code = lastVerificationCode(
-      vi.mocked(senders.sendVerificationEmail),
+      mailer.sendVerification,
     );
-    await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
+    await agent.post("/api/v1/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 
-    const res = await agent.post("/api/auth/logout").expect(200);
+    const res = await agent.post("/api/v1/auth/logout").expect(200);
     expect(getSetCookie(res.headers)).toContain("token=;");
 
-    await agent.get("/api/auth/check-auth").expect(401);
+    await agent.get("/api/v1/auth/check-auth").expect(401);
+  });
+});
+
+describe("POST /api/v1/auth/logout-all", () => {
+  it("requires a session", async () => {
+    await request(app).post("/api/v1/auth/logout-all").expect(401);
+  });
+
+  it("ends the session on every device", async () => {
+    const laptop = request.agent(app);
+    await laptop.post("/api/v1/auth/signup").send(signupBody).expect(201);
+    const code = lastVerificationCode(mailer.sendVerification);
+    await laptop
+      .post("/api/v1/auth/verify-email")
+      .send({ email: signupBody.email, code })
+      .expect(200);
+
+    const phone = request.agent(app);
+    await phone
+      .post("/api/v1/auth/login")
+      .send({ email: signupBody.email, password: PASSWORD })
+      .expect(200);
+    await phone.get("/api/v1/auth/check-auth").expect(200);
+
+    const res = await laptop.post("/api/v1/auth/logout-all").expect(200);
+    expect(getSetCookie(res.headers)).toContain("token=;");
+
+    await laptop.get("/api/v1/auth/check-auth").expect(401);
+    await phone.get("/api/v1/auth/check-auth").expect(401);
   });
 });
 
@@ -322,6 +369,30 @@ describe("app-level routes", () => {
     expect(res.body).toMatchObject({
       success: true,
       data: { status: "ok", db: "connected" },
+    });
+  });
+});
+
+describe("malformed requests", () => {
+  it("answers invalid JSON with 400 INVALID_JSON", async () => {
+    const res = await request(app)
+      .post("/api/v1/auth/login")
+      .set("Content-Type", "application/json")
+      .send('{"email": ')
+      .expect(400);
+
+    expect(res.body).toMatchObject({ success: false, code: "INVALID_JSON" });
+  });
+
+  it("answers a body over 10kb with 413 PAYLOAD_TOO_LARGE", async () => {
+    const res = await request(app)
+      .post("/api/v1/auth/signup")
+      .send({ ...signupBody, name: "a".repeat(20_000) })
+      .expect(413);
+
+    expect(res.body).toMatchObject({
+      success: false,
+      code: "PAYLOAD_TOO_LARGE",
     });
   });
 });

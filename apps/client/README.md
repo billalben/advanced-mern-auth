@@ -2,10 +2,10 @@
 
 React 19 SPA for the `advanced-mern-auth` project: Vite 8 + TypeScript 6
 (prerelease, pinned in `package.json`) + Tailwind 4 + TanStack Query +
-react-router-dom v7 + axios + framer-motion.
+react-router-dom v7 + axios + motion.
 
 The client is the auth UI only — it talks to the server in `apps/server`
-exclusively over `/api/auth/*`.
+exclusively over `/api/v1/auth/*`.
 
 ## Setup
 
@@ -31,7 +31,7 @@ There are no tests in this app.
 ## API wiring
 
 The axios instance lives in [`src/lib/api/client.ts`](./src/lib/api/client.ts).
-The base URL is `/api/auth` in every mode. In development, Vite proxies
+The base URL is `/api/v1/auth` in every mode. In development, Vite proxies
 `/api` to `http://localhost:5011` (see
 [`vite.config.ts`](./vite.config.ts)); change that target if the server `PORT`
 changes. The server's CORS layer is pinned to `CLIENT_URL` with
@@ -44,9 +44,13 @@ httpOnly auth cookie works through the proxy.
 
 `authApi` (in `src/lib/api/auth.api.ts`) is the typed wrapper around each
 endpoint and is the only thing components should import. It also exports
-`toApiError` / `extractErrorMessage` for normalizing axios failures. A response
-interceptor clears the auth cache on any `401`, so an expired session drops the
-user back to the guarded routes immediately.
+`toApiError` / `extractErrorMessage` for normalizing axios failures.
+
+The response interceptor in `src/lib/api/client.ts` handles session expiry. On
+`401 UNAUTHENTICATED` (access cookie missing or expired) it calls
+`POST /refresh` once, shared by every request that failed at the same time,
+then replays the request. If the refresh fails, or for any other `401`, it
+clears the auth cache, so the guarded routes send the user back to login.
 
 ## Auth state
 

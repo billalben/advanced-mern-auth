@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { Mail, Lock, Loader } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
+import { EMAIL_MAX_LENGTH } from "../features/auth/validation";
 import Input from "../components/Input";
 import { extractErrorMessage, toApiError } from "../lib/api/auth.api";
 import { useLoginMutation } from "../features/auth/mutations";
@@ -56,6 +57,7 @@ const LoginPage = () => {
             placeholder="Email Address"
             autoComplete="email"
             required
+            maxLength={EMAIL_MAX_LENGTH}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             aria-invalid={!!errorMessage}

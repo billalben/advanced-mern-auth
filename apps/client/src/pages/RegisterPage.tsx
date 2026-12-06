@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import Input from "../components/Input";
 import { Loader, Lock, Mail, User } from "lucide-react";
 import { useState } from "react";
@@ -9,36 +9,49 @@ import { toApiError } from "../lib/api/auth.api";
 import { useSignupMutation } from "../features/auth/mutations";
 import { useBackendStatus } from "../features/health/useBackendStatus";
 import toast from "react-hot-toast";
+import {
+  EMAIL_MAX_LENGTH,
+  NAME_MAX_LENGTH,
+  validateSignup,
+  type FieldErrors,
+} from "../features/auth/validation";
+
+type Field = "name" | "email" | "password";
 
 const RegisterPage = () => {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [clientErrors, setClientErrors] = useState<FieldErrors<Field>>({});
   const navigate = useNavigate();
 
   const { mutateAsync: register, isPending, error } = useSignupMutation();
   const { isDown: isBackendDown } = useBackendStatus();
 
   const apiError = error ? toApiError(error) : null;
-  const errorMessage = apiError?.message ?? null;
+  // Field problems show next to their input; the banner is for everything else.
+  const fieldErrors: FieldErrors<Field> = { ...apiError?.fields, ...clientErrors };
+  const errorMessage = apiError && !apiError.fields ? apiError.message : null;
   const isEmailTaken = apiError?.code === "EMAIL_TAKEN";
 
   const handleRegister = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    if (!name || !email || !password) {
-      toast.error("Please fill out all fields.");
-      return;
-    }
+    const errors = validateSignup({ name, email, password });
+    setClientErrors(errors);
+    if (Object.keys(errors).length > 0) return;
 
     try {
-      await register({ email, password, name });
+      await register({ email: email.trim(), password, name: name.trim() });
       toast.success("Account created successfully. Please verify your email.");
-      navigate("/verify-email", { state: { email } });
+      navigate("/verify-email", { state: { email: email.trim() } });
     } catch {
-      toast.error("Error signing up");
+      // Shown inline (errorMessage / fieldErrors).
     }
   };
+
+  const clearError = (field: Field) =>
+    setClientErrors(({ [field]: _removed, ...rest }) => rest);
 
   return (
     <motion.div
@@ -60,10 +73,13 @@ const RegisterPage = () => {
             placeholder="Full Name"
             autoComplete="name"
             required
+            maxLength={NAME_MAX_LENGTH}
             value={name}
-            onChange={(e: ChangeEvent<HTMLInputElement>) =>
-              setName(e.target.value)
-            }
+            error={fieldErrors.name}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => {
+              setName(e.target.value);
+              clearError("name");
+            }}
             aria-invalid={!!errorMessage}
             aria-describedby={errorMessage ? "register-error" : undefined}
           />
@@ -74,10 +90,13 @@ const RegisterPage = () => {
             placeholder="Email Address"
             autoComplete="email"
             required
+            maxLength={EMAIL_MAX_LENGTH}
             value={email}
-            onChange={(e: ChangeEvent<HTMLInputElement>) =>
-              setEmail(e.target.value)
-            }
+            error={fieldErrors.email}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => {
+              setEmail(e.target.value);
+              clearError("email");
+            }}
             aria-invalid={!!errorMessage}
             aria-describedby={errorMessage ? "register-error" : undefined}
           />
@@ -89,9 +108,11 @@ const RegisterPage = () => {
             autoComplete="new-password"
             required
             value={password}
-            onChange={(e: ChangeEvent<HTMLInputElement>) =>
-              setPassword(e.target.value)
-            }
+            error={fieldErrors.password}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => {
+              setPassword(e.target.value);
+              clearError("password");
+            }}
             aria-invalid={!!errorMessage}
             aria-describedby={errorMessage ? "register-error" : undefined}
           />

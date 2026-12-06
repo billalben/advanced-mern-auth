@@ -97,8 +97,10 @@ const App = () => {
               }
             />
 
+            {/* The emailed link lands on /reset-password/:token; the page then
+                moves the token into history state and shows /reset-password. */}
             <Route
-              path="/reset-password/:token"
+              path="/reset-password/:token?"
               element={
                 <RedirectAuthenticatedUser>
                   <ResetPasswordPage />

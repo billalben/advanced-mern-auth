@@ -1,0 +1,24 @@
+{
+  // Consumed as TypeScript source by both apps (no build step), so it must
+  // satisfy the strictest settings of either: the server's
+  // exactOptionalPropertyTypes/noUncheckedIndexedAccess and the client's
+  // verbatimModuleSyntax/erasableSyntaxOnly (type-only imports, no enums).
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["src"]
+}

@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectWithRetry } from "../../src/config/database";
+import { connectWithRetry } from "../../src/infra/database/mongo/connection";
 
 const URI = "mongodb://unreachable.invalid:27017";
 
