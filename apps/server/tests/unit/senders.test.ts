@@ -46,6 +46,17 @@ describe("email senders", () => {
     expect(lastMessage().html).toContain("Test");
   });
 
+  it("escapes HTML in the welcome email name", async () => {
+    await sendWelcomeEmail(
+      "user@example.com",
+      '<a href="https://evil.example">Click</a>',
+    );
+
+    const { html } = lastMessage();
+    expect(html).not.toContain('<a href="https://evil.example">');
+    expect(html).toContain("&lt;a href=&quot;https://evil.example&quot;&gt;");
+  });
+
   it("sends a reset email containing the reset URL", async () => {
     const resetURL = "http://localhost:5173/reset-password/token";
 

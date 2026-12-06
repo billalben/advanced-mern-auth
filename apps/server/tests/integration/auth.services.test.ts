@@ -18,6 +18,7 @@ vi.mock("../../src/modules/auth/email/senders", () => ({
 }));
 
 import {
+  MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
@@ -102,6 +103,21 @@ describe("signup", () => {
     });
     expect(senders.sendVerificationEmail).toHaveBeenCalledTimes(1);
   });
+
+  it("returns EMAIL_TAKEN for one of two simultaneous signups with the same email", async () => {
+    const results = await Promise.allSettled([
+      authService.signup(signupInput),
+      authService.signup(signupInput),
+    ]);
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((r) => r.status === "rejected");
+    expect(rejected?.reason).toMatchObject({
+      statusCode: 409,
+      code: "EMAIL_TAKEN",
+    });
+    expect(await User.countDocuments({ email: signupInput.email })).toBe(1);
+  });
 });
 
 describe("verifyEmail", () => {
@@ -112,7 +128,7 @@ describe("verifyEmail", () => {
     );
     const before = Date.now();
 
-    const result = await authService.verifyEmail(code);
+    const result = await authService.verifyEmail(signupInput.email, code);
 
     expect(result.user).toMatchObject({
       email: signupInput.email,
@@ -138,7 +154,7 @@ describe("verifyEmail", () => {
   it("rejects an unknown code without issuing a token or welcome email", async () => {
     await authService.signup(signupInput);
 
-    await expect(authService.verifyEmail("000000")).rejects.toMatchObject({
+    await expect(authService.verifyEmail(signupInput.email, "000000")).rejects.toMatchObject({
       statusCode: 400,
     });
     expect(senders.sendWelcomeEmail).not.toHaveBeenCalled();
@@ -153,7 +169,7 @@ describe("verifyEmail", () => {
       verificationTokenExpiresAt: new Date(Date.now() - 1_000),
     });
 
-    await expect(authService.verifyEmail("123456")).rejects.toMatchObject({
+    await expect(authService.verifyEmail(signupInput.email, "123456")).rejects.toMatchObject({
       statusCode: 400,
     });
   });
@@ -164,11 +180,56 @@ describe("verifyEmail", () => {
       vi.mocked(senders.sendVerificationEmail),
     );
 
-    await authService.verifyEmail(code);
+    await authService.verifyEmail(signupInput.email, code);
 
-    await expect(authService.verifyEmail(code)).rejects.toMatchObject({
+    await expect(authService.verifyEmail(signupInput.email, code)).rejects.toMatchObject({
       statusCode: 400,
     });
+  });
+
+  it("rejects another account's valid code", async () => {
+    await authService.signup(signupInput);
+    const victimCode = lastVerificationCode(
+      vi.mocked(senders.sendVerificationEmail),
+    );
+    await authService.signup({
+      ...signupInput,
+      email: "attacker@example.com",
+    });
+
+    await expect(
+      authService.verifyEmail("attacker@example.com", victimCode),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    const victim = await findUser();
+    expect(victim?.isVerified).toBe(false);
+  });
+
+  it("locks the code after too many wrong attempts until a new code is sent", async () => {
+    await authService.signup(signupInput);
+    const code = lastVerificationCode(
+      vi.mocked(senders.sendVerificationEmail),
+    );
+    const wrongCode = code === "000000" ? "111111" : "000000";
+
+    for (let attempt = 0; attempt < MAX_VERIFICATION_ATTEMPTS; attempt++) {
+      await expect(
+        authService.verifyEmail(signupInput.email, wrongCode),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    }
+
+    await expect(
+      authService.verifyEmail(signupInput.email, code),
+    ).rejects.toMatchObject({ statusCode: 400, code: "VERIFICATION_LOCKED" });
+    expect((await findUser())?.isVerified).toBe(false);
+
+    await authService.resendVerification(signupInput.email);
+    const freshCode = lastVerificationCode(
+      vi.mocked(senders.sendVerificationEmail),
+    );
+
+    const result = await authService.verifyEmail(signupInput.email, freshCode);
+    expect(result.user.isVerified).toBe(true);
   });
 });
 
@@ -237,8 +298,9 @@ describe("login", () => {
         password: PASSWORD,
       }),
     ).rejects.toMatchObject({
-      statusCode: 400,
+      statusCode: 401,
       message: "Invalid credentials",
+      code: "INVALID_CREDENTIALS",
     });
   });
 
@@ -251,7 +313,7 @@ describe("login", () => {
         password: "Wrong1!",
       }),
     ).rejects.toMatchObject({
-      statusCode: 400,
+      statusCode: 401,
       message: "Invalid credentials",
     });
   });
@@ -365,6 +427,6 @@ describe("checkAuth", () => {
   it("rejects a missing user", async () => {
     await expect(
       authService.checkAuth(new Types.ObjectId().toString()),
-    ).rejects.toMatchObject({ statusCode: 400 });
+    ).rejects.toMatchObject({ statusCode: 401 });
   });
 });

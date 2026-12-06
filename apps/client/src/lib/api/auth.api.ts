@@ -5,6 +5,7 @@ import type {
   ResetPasswordInput,
   SignupInput,
   User,
+  VerifyEmailInput,
 } from "../../features/auth/auth.types";
 import { api } from "./client";
 
@@ -64,10 +65,11 @@ export const authApi = {
     await api.post("/logout");
   },
 
-  verifyEmail: async (code: string): Promise<User> => {
-    const { data: body } = await api.post<ApiSuccess<User>>("/verify-email", {
-      code,
-    });
+  verifyEmail: async (data: VerifyEmailInput): Promise<User> => {
+    const { data: body } = await api.post<ApiSuccess<User>>(
+      "/verify-email",
+      data,
+    );
     return body.data;
   },
 

@@ -23,7 +23,10 @@ export const verifyEmail = async (
   res: Response,
 ): Promise<void> => {
   const { body } = getValidated<{ body: VerifyEmailInput }>(req);
-  const { user, token } = await service.verifyEmail(body.code);
+  const { user, token } = await service.verifyEmail(
+    body.email,
+    body.code,
+  );
   setAuthCookie(res, token);
   ok(res, user, "Email verified successfully");
 };

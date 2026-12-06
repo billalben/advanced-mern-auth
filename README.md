@@ -19,8 +19,8 @@ client talks to the server exclusively over `/api/auth/*`.
 
 ## Features
 
-- Signup with email + password (zod-validated; password must contain a letter, digit, and special character).
-- 6-digit email verification code (1-hour TTL), delivered via Resend, with a rate-limited resend endpoint.
+- Signup with email + password (zod-validated; password must be 8–72 bytes and contain a letter, digit, and special character).
+- 6-digit email verification code (1-hour TTL), tied to the account email and locked after 5 wrong attempts, delivered via Resend, with a rate-limited resend endpoint.
 - Welcome email after successful verification.
 - Login with bcrypt-hashed credentials; unverified accounts are sent to the verification page instead of receiving a session.
 - Forgot-password flow with a single-use reset token (30-minute TTL).

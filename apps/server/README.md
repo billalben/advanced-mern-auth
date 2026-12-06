@@ -110,10 +110,10 @@ directly. `resetPassword` is the only route that needs both `params` and
 
 Implemented in `auth.services.ts`:
 
-- **Signup** → bcrypt hash → create user with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
-- **Verify email** → look up by hashed code → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
+- **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
+- **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
 - **Resend verification** → generic response; issues a fresh code only for an existing, unverified account.
-- **Login** → bcrypt compare → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the `token` httpOnly cookie → update `lastLogin`.
+- **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the `token` httpOnly cookie → update `lastLogin`.
 - **Logout** → controller calls `clearAuthCookie(res)`.
 - **Forgot password** → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
 - **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.

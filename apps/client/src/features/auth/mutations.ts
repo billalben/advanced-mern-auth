@@ -6,6 +6,7 @@ import type {
   LoginInput,
   ResetPasswordInput,
   SignupInput,
+  VerifyEmailInput,
 } from "./auth.types";
 
 export const useLoginMutation = () => {
@@ -34,7 +35,7 @@ export const useVerifyEmailMutation = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (code: string) => authApi.verifyEmail(code),
+    mutationFn: (data: VerifyEmailInput) => authApi.verifyEmail(data),
     onSuccess: (user) => {
       queryClient.setQueryData(queryKeys.auth.me(), user);
     },

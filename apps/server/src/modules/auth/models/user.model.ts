@@ -35,6 +35,7 @@ const userSchema = new Schema(
     resetPasswordExpiresAt: { type: Date },
     verificationTokenHash: { type: String, select: false },
     verificationTokenExpiresAt: { type: Date },
+    verificationAttempts: { type: Number, default: 0 },
     tokenVersion: { type: Number, default: 0 },
   },
   {

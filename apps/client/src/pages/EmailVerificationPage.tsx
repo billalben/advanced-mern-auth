@@ -66,13 +66,18 @@ const VerifyEmailPage = () => {
     event.preventDefault();
     const verificationCode = code.join("");
 
-    await verifyEmail(verificationCode)
+    if (!email.trim()) {
+      toast.error("Enter your email address first.");
+      return;
+    }
+
+    await verifyEmail({ email: email.trim(), code: verificationCode })
       .then(() => {
         navigate("/");
         toast.success("Email verified successfully");
       })
-      .catch(() => {
-        toast.error("Error verifying email");
+      .catch((err: unknown) => {
+        toast.error(extractErrorMessage(err));
       });
   };
 
@@ -154,7 +159,9 @@ const VerifyEmailPage = () => {
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
             type="submit"
-            disabled={isPending || code.some((digit) => !digit)}
+            disabled={
+              isPending || !email.trim() || code.some((digit) => !digit)
+            }
             className="w-full px-4 py-3 font-bold text-white rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-opacity-50 disabled:opacity-50"
           >
             {isPending ? "Verifying..." : "Verify Email"}

@@ -109,7 +109,7 @@ describe("POST /api/auth/signup", () => {
     const code = lastVerificationCode(
       vi.mocked(senders.sendVerificationEmail),
     );
-    await request(app).post("/api/auth/verify-email").send({ code }).expect(200);
+    await request(app).post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 
     await request(app)
       .post("/api/auth/login")
@@ -138,7 +138,7 @@ describe("signup → verify → check-auth", () => {
     );
     const verify = await agent
       .post("/api/auth/verify-email")
-      .send({ code })
+      .send({ email: signupBody.email, code })
       .expect(200);
 
     const cookie = getSetCookie(verify.headers);
@@ -261,7 +261,7 @@ describe("password reset", () => {
     const code = lastVerificationCode(
       vi.mocked(senders.sendVerificationEmail),
     );
-    await agent.post("/api/auth/verify-email").send({ code }).expect(200);
+    await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
     await agent.get("/api/auth/check-auth").expect(200);
 
     await request(app)
@@ -281,7 +281,7 @@ describe("password reset", () => {
     await request(app)
       .post("/api/auth/login")
       .send({ email: signupBody.email, password: PASSWORD })
-      .expect(400);
+      .expect(401);
     await request(app)
       .post("/api/auth/login")
       .send({ email: signupBody.email, password: NEW_PASSWORD })
@@ -297,7 +297,7 @@ describe("POST /api/auth/logout", () => {
     const code = lastVerificationCode(
       vi.mocked(senders.sendVerificationEmail),
     );
-    await agent.post("/api/auth/verify-email").send({ code }).expect(200);
+    await agent.post("/api/auth/verify-email").send({ email: signupBody.email, code }).expect(200);
 
     const res = await agent.post("/api/auth/logout").expect(200);
     expect(getSetCookie(res.headers)).toContain("token=;");
