@@ -1,5 +1,6 @@
 import { isValidObjectId } from "mongoose";
 import type {
+  CodeSendPolicy,
   ExpiringHash,
   NewUser,
   User,
@@ -31,6 +32,9 @@ const toUser = (doc: UserDoc): User => ({
   verificationCodeHash: doc.verificationTokenHash ?? null,
   verificationCodeExpiresAt: doc.verificationTokenExpiresAt ?? null,
   verificationAttempts: doc.verificationAttempts ?? 0,
+  verificationCodeSentAt: doc.verificationCodeSentAt ?? null,
+  verificationCodesSentInWindow: doc.verificationCodesSentInWindow ?? 0,
+  verificationWindowStartedAt: doc.verificationWindowStartedAt ?? null,
   resetTokenHash: doc.resetPasswordTokenHash ?? null,
   resetTokenExpiresAt: doc.resetPasswordExpiresAt ?? null,
 });
@@ -64,6 +68,9 @@ export const createMongoUserRepository = (): UserRepository => ({
   async create(input: NewUser) {
     try {
       const doc = await UserModel.create({
+        verificationCodeSentAt: input.verificationCodeSentAt,
+        verificationCodesSentInWindow: 1,
+        verificationWindowStartedAt: input.verificationCodeSentAt,
         email: input.email,
         name: input.name,
         password: input.passwordHash,
@@ -80,14 +87,69 @@ export const createMongoUserRepository = (): UserRepository => ({
     }
   },
 
-  async setVerificationCode(id, code: ExpiringHash) {
-    await updateById(id, {
-      $set: {
-        verificationTokenHash: code.hash,
-        verificationTokenExpiresAt: code.expiresAt,
-        verificationAttempts: 0,
+  async issueVerificationCode(
+    id,
+    code: ExpiringHash,
+    now: Date,
+    policy: CodeSendPolicy,
+  ) {
+    if (!isValidObjectId(id)) return false;
+
+    const windowStart = new Date(now.getTime() - policy.windowMs);
+    const cooldownElapsed = {
+      $or: [
+        { verificationCodeSentAt: null },
+        {
+          verificationCodeSentAt: {
+            $lte: new Date(now.getTime() - policy.cooldownMs),
+          },
+        },
+      ],
+    };
+    const newCode = {
+      verificationTokenHash: code.hash,
+      verificationTokenExpiresAt: code.expiresAt,
+      verificationAttempts: 0,
+      verificationCodeSentAt: now,
+    };
+
+    // Each step is a single conditional update, so concurrent requests can't
+    // both pass the checks.
+    const sameWindow = await UserModel.updateOne(
+      {
+        _id: id,
+        isVerified: false,
+        verificationWindowStartedAt: { $gt: windowStart },
+        verificationCodesSentInWindow: { $lt: policy.maxPerWindow },
+        ...cooldownElapsed,
       },
-    });
+      { $set: newCode, $inc: { verificationCodesSentInWindow: 1 } },
+    );
+    if (sameWindow.modifiedCount === 1) return true;
+
+    const nextWindow = await UserModel.updateOne(
+      {
+        _id: id,
+        isVerified: false,
+        $and: [
+          {
+            $or: [
+              { verificationWindowStartedAt: null },
+              { verificationWindowStartedAt: { $lte: windowStart } },
+            ],
+          },
+          cooldownElapsed,
+        ],
+      },
+      {
+        $set: {
+          ...newCode,
+          verificationCodesSentInWindow: 1,
+          verificationWindowStartedAt: now,
+        },
+      },
+    );
+    return nextWindow.modifiedCount === 1;
   },
 
   async registerVerificationAttempt(email, now) {
@@ -112,6 +174,10 @@ export const createMongoUserRepository = (): UserRepository => ({
 
   recordLogin(id, now) {
     return updateById(id, { $set: { lastLogin: now } });
+  },
+
+  revokeSessions(id) {
+    return updateById(id, { $inc: { tokenVersion: 1 } });
   },
 
   async setResetToken(id, token: ExpiringHash) {

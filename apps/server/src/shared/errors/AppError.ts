@@ -30,6 +30,13 @@ export class AppError extends Error {
     return new AppError(404, message, code);
   }
 
+  static tooManyRequests(
+    message = "Too many requests",
+    code?: string,
+  ): AppError {
+    return new AppError(429, message, code);
+  }
+
   static serviceUnavailable(
     message = "Service temporarily unavailable",
     code?: string,

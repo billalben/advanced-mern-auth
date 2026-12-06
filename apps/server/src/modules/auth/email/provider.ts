@@ -13,7 +13,9 @@ const createProvider = (): EmailProvider => {
       { missing: config.missing },
       "Email is disabled: missing settings. The app works, but no emails will be sent",
     );
-    return new DisabledEmailProvider(env.NODE_ENV !== "production");
+    // Codes and reset links are printed only in development, never in
+    // production or test runs.
+    return new DisabledEmailProvider(env.NODE_ENV === "development");
   }
 
   switch (config.provider) {

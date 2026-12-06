@@ -48,6 +48,16 @@ export const createAuthController = (service: AuthService) => ({
     ok(res, null, "Logged out successfully");
   },
 
+  logoutAll: async (req: Request, res: Response): Promise<void> => {
+    if (!req.userId) {
+      fail(res, 401, "Unauthorized");
+      return;
+    }
+    await service.logoutAll(req.userId);
+    clearAuthCookie(res);
+    ok(res, null, "Logged out of all devices");
+  },
+
   forgotPassword: async (req: Request, res: Response): Promise<void> => {
     const { body } = getValidated<{ body: ForgotPasswordInput }>(req);
     await service.forgotPassword(body.email);

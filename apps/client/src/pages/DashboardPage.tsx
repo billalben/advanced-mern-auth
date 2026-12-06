@@ -1,13 +1,28 @@
 import { motion } from "framer-motion";
 import formatDate from "../utils/date";
 import { useAuth } from "../features/auth/useAuth";
-import { useLogoutMutation } from "../features/auth/mutations";
+import toast from "react-hot-toast";
+import {
+  useLogoutAllMutation,
+  useLogoutMutation,
+} from "../features/auth/mutations";
+import { extractErrorMessage } from "../lib/api/auth.api";
 import { useBackendStatus } from "../features/health/useBackendStatus";
 
 const DashboardPage = () => {
   const { user } = useAuth();
   const { mutate: logout, isPending: isLoggingOut } = useLogoutMutation();
+  const { mutate: logoutAll, isPending: isLoggingOutAll } =
+    useLogoutAllMutation();
   const { isDown: isBackendDown } = useBackendStatus();
+  const isBusy = isLoggingOut || isLoggingOutAll || isBackendDown;
+
+  const handleLogoutAll = () => {
+    logoutAll(undefined, {
+      onSuccess: () => toast.success("Logged out of all devices"),
+      onError: (error) => toast.error(extractErrorMessage(error)),
+    });
+  };
 
   return (
     <motion.div
@@ -49,17 +64,26 @@ const DashboardPage = () => {
         </div>
       </div>
 
-      <div className="mt-4">
+      <div className="mt-4 space-y-3">
         <motion.button
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => logout()}
-          disabled={isLoggingOut || isBackendDown}
+          disabled={isBusy}
           title={isBackendDown ? "Server unavailable" : undefined}
           className="w-full px-4 py-3 font-bold text-white rounded-lg shadow-lg bg-linear-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50"
         >
           {isLoggingOut ? "Logging out..." : "Logout"}
         </motion.button>
+        <button
+          type="button"
+          onClick={handleLogoutAll}
+          disabled={isBusy}
+          title={isBackendDown ? "Server unavailable" : undefined}
+          className="w-full px-4 py-2 text-sm font-semibold text-gray-300 border border-gray-700 rounded-lg hover:border-green-500 hover:text-green-400 focus:outline-none focus:ring-2 focus:ring-green-500 disabled:opacity-50"
+        >
+          {isLoggingOutAll ? "Logging out everywhere..." : "Log out of all devices"}
+        </button>
       </div>
     </motion.div>
   );

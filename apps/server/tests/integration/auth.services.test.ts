@@ -10,6 +10,7 @@ import {
 import {
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
+  VERIFICATION_CODE_SEND_POLICY,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
 import {
@@ -39,6 +40,13 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
   let users: UserRepository;
   let mailer: ReturnType<typeof createFakeMailer>;
   let authService: AuthService;
+  // The service clock runs with real time plus an offset tests can advance.
+  let clockOffsetMs = 0;
+  const advanceClock = (ms: number) => {
+    clockOffsetMs += ms;
+  };
+  const afterCooldown = () =>
+    advanceClock(VERIFICATION_CODE_SEND_POLICY.cooldownMs);
 
   const findUser = () => users.findByEmail(signupInput.email);
 
@@ -49,6 +57,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       passwordHash: await bcrypt.hash(PASSWORD, 4),
       verificationCodeHash: code.hash,
       verificationCodeExpiresAt: code.expiresAt,
+      verificationCodeSentAt: new Date(),
     });
 
   const createVerifiedUser = async () => {
@@ -66,7 +75,13 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
   beforeEach(async () => {
     users = await driver.fresh();
     mailer = createFakeMailer();
-    authService = createAuthService({ users, mailer, clientUrl: CLIENT_URL });
+    clockOffsetMs = 0;
+    authService = createAuthService({
+      users,
+      mailer,
+      clientUrl: CLIENT_URL,
+      now: () => new Date(Date.now() + clockOffsetMs),
+    });
   });
 
   afterAll(driver.teardown);
@@ -219,6 +234,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       ).rejects.toMatchObject({ statusCode: 400, code: "VERIFICATION_LOCKED" });
       expect((await findUser())?.isVerified).toBe(false);
 
+      afterCooldown();
       await authService.resendVerification(signupInput.email);
       const freshCode = lastVerificationCode(mailer.sendVerification);
 
@@ -233,6 +249,7 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
   describe("resendVerification", () => {
     it("issues a fresh code for an unverified account", async () => {
       await authService.signup(signupInput);
+      afterCooldown();
       await authService.resendVerification(signupInput.email);
 
       const secondCode = lastVerificationCode(mailer.sendVerification);
@@ -243,6 +260,37 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       expect(user?.verificationCodeExpiresAt?.getTime()).toBeGreaterThan(
         Date.now(),
       );
+    });
+
+    it("refuses a new code during the cooldown without sending one", async () => {
+      await authService.signup(signupInput);
+      const firstCode = lastVerificationCode(mailer.sendVerification);
+
+      await expect(
+        authService.resendVerification(signupInput.email),
+      ).rejects.toMatchObject({ statusCode: 429, code: "RESEND_LIMITED" });
+
+      expect(mailer.sendVerification).toHaveBeenCalledTimes(1);
+      expect((await findUser())?.verificationCodeHash).toBe(hashToken(firstCode));
+    });
+
+    it("caps codes per window, so resending can't give unlimited guesses", async () => {
+      await authService.signup(signupInput);
+      const { maxPerWindow, windowMs } = VERIFICATION_CODE_SEND_POLICY;
+
+      for (let sent = 1; sent < maxPerWindow; sent++) {
+        afterCooldown();
+        await authService.resendVerification(signupInput.email);
+      }
+      afterCooldown();
+      await expect(
+        authService.resendVerification(signupInput.email),
+      ).rejects.toMatchObject({ statusCode: 429, code: "RESEND_LIMITED" });
+      expect(mailer.sendVerification).toHaveBeenCalledTimes(maxPerWindow);
+
+      advanceClock(windowMs);
+      await authService.resendVerification(signupInput.email);
+      expect(mailer.sendVerification).toHaveBeenCalledTimes(maxPerWindow + 1);
     });
 
     it("does nothing for an unknown email", async () => {
@@ -411,6 +459,28 @@ describe.each(repositoryDrivers)("auth service ($name)", (driver) => {
       await expect(
         authService.resetPassword("unknown-token", NEW_PASSWORD),
       ).rejects.toMatchObject({ statusCode: 400 });
+    });
+  });
+
+  describe("logoutAll", () => {
+    it("invalidates every token issued before", async () => {
+      await createVerifiedUser();
+      const first = await authService.login({ email: signupInput.email, password: PASSWORD });
+
+      await authService.logoutAll(first.user.id);
+
+      const user = await findUser();
+      expect(user?.tokenVersion).toBe(1);
+      expect(verifyAuthToken(first.token).ver).not.toBe(user?.tokenVersion);
+
+      const next = await authService.login({ email: signupInput.email, password: PASSWORD });
+      expect(verifyAuthToken(next.token).ver).toBe(1);
+    });
+
+    it("rejects an unknown user", async () => {
+      await expect(
+        authService.logoutAll("000000000000000000000000"),
+      ).rejects.toMatchObject({ statusCode: 401 });
     });
   });
 

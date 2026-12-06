@@ -1,4 +1,9 @@
-import type { ExpiringHash, NewUser, User } from "./user.entity";
+import type {
+  CodeSendPolicy,
+  ExpiringHash,
+  NewUser,
+  User,
+} from "./user.entity";
 
 /** Thrown by `UserRepository.create` when the email is already registered. */
 export class EmailTakenError extends Error {
@@ -23,11 +28,27 @@ export interface UserRepository {
   findById(id: string): Promise<User | null>;
   findByEmail(email: string): Promise<User | null>;
 
-  /** @throws EmailTakenError when the email is already registered. */
+  /**
+   * Creates an unverified user. Counts as the first code sent: the send
+   * window starts at `input.verificationCodeSentAt`.
+   * @throws EmailTakenError when the email is already registered.
+   */
   create(input: NewUser): Promise<User>;
 
-  /** Replaces the verification code and resets the attempt counter. */
-  setVerificationCode(id: string, code: ExpiringHash): Promise<void>;
+  /**
+   * Atomically replaces the verification code of an unverified user and resets
+   * its attempt counter — only if `policy` allows another code at `now`
+   * (cooldown since the last code elapsed, and fewer than `maxPerWindow` codes
+   * in the current window; a window older than `windowMs` starts over).
+   * Returns `false`, changing nothing, when not allowed or the user is
+   * unknown/verified. Concurrent calls must not exceed the policy.
+   */
+  issueVerificationCode(
+    id: string,
+    code: ExpiringHash,
+    now: Date,
+    policy: CodeSendPolicy,
+  ): Promise<boolean>;
 
   /**
    * Atomically counts one verification attempt for an unverified user whose
@@ -40,6 +61,9 @@ export interface UserRepository {
   markVerified(id: string, now: Date): Promise<User | null>;
 
   recordLogin(id: string, now: Date): Promise<User | null>;
+
+  /** Bumps `tokenVersion`, invalidating every JWT issued to the user so far. */
+  revokeSessions(id: string): Promise<User | null>;
 
   setResetToken(id: string, token: ExpiringHash): Promise<void>;
 

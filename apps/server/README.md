@@ -47,10 +47,11 @@ any failure — there are no defaults for the security-sensitive keys.
 
 | Var | Required | Default | Notes |
 | --- | --- | --- | --- |
-| `NODE_ENV` | no | `development` | `development` / `production` / `test` |
+| `NODE_ENV` | **yes** | — | `development` / `production` / `test`. No default, so a production deploy can't silently run as development. |
 | `PORT` | no | `5011` | Target of the client's Vite `/api` dev proxy (see `apps/client/vite.config.ts`). |
 | `MONGODB_URI` | yes | — | e.g. `mongodb://127.0.0.1:27017` |
-| `JWT_SECRET` | yes | — | At least 32 characters. Also keys the token hashing HMAC. |
+| `JWT_SECRET` | yes | — | At least 32 characters. Signs the session JWT. |
+| `TOKEN_HASH_SECRET` | no | derived from `JWT_SECRET` (HKDF) | 32+ characters. Key for hashing stored verification codes and reset tokens; set it to rotate `JWT_SECRET` without invalidating pending codes/links. |
 | `CLIENT_URL` | yes | — | Used by CORS and to build password-reset links. |
 | `TRUST_PROXY` | no | `false` | Express `trust proxy` setting (`false`, `1`, `true`, `loopback`, or an IP/CIDR). Set it to the real proxy hop count only when a proxy sits in front; otherwise clients can spoof their IP and bypass rate limits. |
 | `EMAIL_PROVIDER` | no | `resend` | zod-restricted enum; currently only `resend`. |
@@ -132,9 +133,10 @@ Implemented in `auth.services.ts`:
 
 - **Signup** → bcrypt hash → create user (a duplicate-key race also maps to `409 EMAIL_TAKEN`) with a 6-digit verification code (1h TTL, stored as an HMAC hash) → fire-and-forget verification email.
 - **Verify email** → takes `email` + `code`; atomically counts the attempt, locks after 5 wrong tries (`VERIFICATION_LOCKED`, cleared by resending) → compares the hashed code in constant time → mark `isVerified`, clear the token, return `{ user, token }` → controller sets the auth cookie → fire-and-forget welcome email.
-- **Resend verification** → generic response; issues a fresh code only for an existing, unverified account.
-- **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the `token` httpOnly cookie → update `lastLogin`.
-- **Logout** → controller calls `clearAuthCookie(res)`.
+- **Resend verification** → generic response for unknown/verified emails; for an unverified account issues a fresh code (resets the 5-attempt counter) at most once a minute and 5 times an hour, signup included (`VERIFICATION_CODE_SEND_POLICY`), otherwise `429 RESEND_LIMITED`. Enforced atomically by `UserRepository.issueVerificationCode`, so resending can't be used to get unlimited guesses.
+- **Login** → bcrypt compare (against a dummy hash when the email is unknown, so timing doesn't reveal accounts; failures are `401 INVALID_CREDENTIALS`) → reject unverified accounts (`403 EMAIL_NOT_VERIFIED`) → sign JWT (`expiresIn: 1d`), return `{ user, token }` → controller sets the auth cookie → update `lastLogin`.
+- **Logout** → controller calls `clearAuthCookie(res)` (this device only; the JWT itself stays valid until it expires).
+- **Logout all devices** (`POST /logout-all`, `requireAuth`-guarded) → bump `tokenVersion` (every issued JWT stops working) → clear the cookie.
 - **Forgot password** → generate a 32-byte single-use token (30min TTL), persist only its HMAC hash → fire-and-forget reset email containing `${CLIENT_URL}/reset-password/:token`.
 - **Reset password** → look up by hashed token → bcrypt hash new password → bump `tokenVersion` (invalidates existing JWTs) → clear token → fire-and-forget success email.
 - **checkAuth** (`requireAuth`-guarded) → return the current `PublicUser`.
@@ -145,9 +147,9 @@ sees the `User` entity. Public user shape is normalized via `toPublicUser` in
 
 ### JWT / cookies
 
-- JWT signing/verification and the cookie helpers live in `auth.tokens.ts`. The payload is `{ userId, ver }`, signed with `JWT_SECRET`.
-- Delivered as the `token` httpOnly cookie, `sameSite: "strict"`, `secure` only when `NODE_ENV === "production"`, 1-day max age.
-- `requireAuth` reads `req.cookies.token` only — there is no `Authorization` header support. It calls `verifyAuthToken` and rejects the token when `ver` does not match `User.tokenVersion`; password resets increment that version, so previously issued JWTs stop working immediately.
+- JWT signing/verification and the cookie helpers live in `auth.tokens.ts`. The payload is `{ userId, ver }`, signed with `JWT_SECRET` using HS256 only, with `iss`/`aud` (`JWT_ISSUER`/`JWT_AUDIENCE` in `auth.constants.ts`) checked on verify.
+- Delivered as an httpOnly cookie, `sameSite: "strict"`, `path: "/"`, 1-day max age. In production it is `__Host-token` and `Secure`; elsewhere `token` (plain HTTP can't use the `__Host-` prefix). `clearAuthCookie` clears it with the same attributes.
+- `requireAuth` reads the cookie only (`readAuthCookie`) — there is no `Authorization` header support. It calls `verifyAuthToken` and rejects the token when `ver` does not match `User.tokenVersion`; password resets and logout-all increment that version, so previously issued JWTs stop working immediately.
 
 ### Health & request IDs
 

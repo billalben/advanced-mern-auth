@@ -75,6 +75,11 @@ export const authApi = {
     await api.post("/logout");
   },
 
+  /** Ends every session of the current user, on all devices. */
+  logoutAll: async (): Promise<void> => {
+    await api.post("/logout-all");
+  },
+
   verifyEmail: async (data: VerifyEmailInput): Promise<User> => {
     const { data: body } = await api.post<ApiSuccess<User>>(
       "/verify-email",

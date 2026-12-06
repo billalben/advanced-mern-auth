@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseEnv } from "../../src/config/env.schema";
 
 const validEnv = {
+  NODE_ENV: "development",
   MONGODB_URI: "mongodb://127.0.0.1:27017",
   JWT_SECRET: "x".repeat(32),
   CLIENT_URL: "http://localhost:5173",
@@ -19,7 +20,6 @@ const parseValid = (overrides: Record<string, string> = {}) => {
 describe("parseEnv", () => {
   it("applies defaults", () => {
     expect(parseValid()).toMatchObject({
-      NODE_ENV: "development",
       PORT: 5011,
       EMAIL_PROVIDER: "resend",
       TRUST_PROXY: false,
@@ -33,6 +33,20 @@ describe("parseEnv", () => {
     { value: "loopback", expected: "loopback" },
   ])("transforms TRUST_PROXY=$value", ({ value, expected }) => {
     expect(parseValid({ TRUST_PROXY: value }).TRUST_PROXY).toBe(expected);
+  });
+
+  it("requires NODE_ENV instead of defaulting to development", () => {
+    const { NODE_ENV: _omit, ...withoutNodeEnv } = validEnv;
+    expect(parseEnv(withoutNodeEnv).success).toBe(false);
+    expect(parseEnv({ ...withoutNodeEnv, NODE_ENV: "staging" }).success).toBe(false);
+  });
+
+  it("accepts an optional TOKEN_HASH_SECRET of at least 32 characters", () => {
+    const key = "k".repeat(32);
+    expect(parseValid().TOKEN_HASH_SECRET).toBeUndefined();
+    expect(parseValid({ TOKEN_HASH_SECRET: "" }).TOKEN_HASH_SECRET).toBeUndefined();
+    expect(parseValid({ TOKEN_HASH_SECRET: key }).TOKEN_HASH_SECRET).toBe(key);
+    expect(parseEnv({ ...validEnv, TOKEN_HASH_SECRET: "short" }).success).toBe(false);
   });
 
   it.each([

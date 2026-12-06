@@ -38,6 +38,7 @@ export const createAuthRouter = ({
     ctrl.login,
   );
   router.post("/logout", ctrl.logout);
+  router.post("/logout-all", requireAuth, ctrl.logoutAll);
 
   router.post(
     "/verify-email",

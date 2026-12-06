@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import { env } from "../../src/config/env";
 import {
   AUTH_COOKIE_MAX_AGE_MS,
+  JWT_AUDIENCE,
+  JWT_ISSUER,
   VERIFICATION_TOKEN_TTL_MS,
 } from "../../src/modules/auth/auth.constants";
 import {
   clearAuthCookie,
   createVerificationCode,
+  getAuthCookieName,
+  getAuthCookieOptions,
   setAuthCookie,
   signAuthToken,
   verifyAuthToken,
@@ -55,27 +59,72 @@ describe("auth tokens", () => {
 
     expect(() => verifyAuthToken(foreign)).toThrow();
   });
+
+  it("binds tokens to this issuer and audience with HS256", () => {
+    const decoded = jwt.decode(signAuthToken("user-1", 0), { complete: true });
+    expect(decoded?.header.alg).toBe("HS256");
+    expect(decoded?.payload).toMatchObject({ iss: JWT_ISSUER, aud: JWT_AUDIENCE });
+  });
+
+  it.each([
+    ["no issuer or audience", {}],
+    ["another issuer", { issuer: "someone-else", audience: JWT_AUDIENCE }],
+    ["another audience", { issuer: JWT_ISSUER, audience: "someone-else" }],
+  ])("rejects a token with %s", (_label, options) => {
+    const token = jwt.sign({ userId: "user-1", ver: 0 }, env.JWT_SECRET, {
+      expiresIn: "1d",
+      ...options,
+    });
+    expect(() => verifyAuthToken(token)).toThrow();
+  });
+
+  it("rejects a token signed with a different algorithm", () => {
+    const token = jwt.sign({ userId: "user-1", ver: 0 }, env.JWT_SECRET, {
+      algorithm: "HS512",
+      expiresIn: "1d",
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
+    });
+    expect(() => verifyAuthToken(token)).toThrow();
+  });
 });
 
 describe("auth cookie", () => {
-  it("sets an httpOnly, strict, non-secure cookie outside production", () => {
+  it("sets an httpOnly, strict, path=/ cookie with a max age", () => {
     const res = createFakeResponse();
 
     setAuthCookie(res, "jwt-token");
 
     expect(res.cookie).toHaveBeenCalledWith("token", "jwt-token", {
       httpOnly: true,
-      secure: env.NODE_ENV === "production",
+      secure: false,
       sameSite: "strict",
+      path: "/",
       maxAge: AUTH_COOKIE_MAX_AGE_MS,
     });
   });
 
-  it("clears the token cookie", () => {
+  it("clears the cookie with the same attributes it was set with", () => {
     const res = createFakeResponse();
 
     clearAuthCookie(res);
 
-    expect(res.clearCookie).toHaveBeenCalledWith("token");
+    expect(res.clearCookie).toHaveBeenCalledWith("token", {
+      httpOnly: true,
+      secure: false,
+      sameSite: "strict",
+      path: "/",
+    });
+  });
+
+  it("uses a Secure __Host- cookie in production", () => {
+    expect(getAuthCookieName(true)).toBe("__Host-token");
+    expect(getAuthCookieOptions(true)).toEqual({
+      httpOnly: true,
+      secure: true,
+      sameSite: "strict",
+      path: "/",
+    });
+    expect(getAuthCookieName(false)).toBe("token");
   });
 });

@@ -1,19 +1,20 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { AppError } from "../errors/AppError";
 import {
+  readAuthCookie,
   verifyAuthToken,
   type AuthTokenPayload,
 } from "../../modules/auth/auth.tokens";
 import type { UserRepository } from "../../modules/auth/user.repository";
 
 /**
- * Reads the JWT from the `token` cookie and rejects it unless its `ver`
+ * Reads the JWT from the auth cookie (`AUTH_COOKIE_NAME`) and rejects it unless its `ver`
  * claim matches the user's current `tokenVersion`.
  */
 export const createRequireAuth =
   (users: UserRepository): RequestHandler =>
   async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
-    const token = req.cookies?.token;
+    const token = readAuthCookie(req);
 
     if (!token) {
       throw AppError.unauthorized("Unauthorized - no token provided");

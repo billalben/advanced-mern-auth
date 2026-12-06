@@ -36,10 +36,6 @@ export const created = <T>(
   } satisfies SuccessEnvelope<T>);
 };
 
-export const noContent = (res: Response): Response => {
-  return res.status(204).send();
-};
-
 export const fail = (
   res: Response,
   statusCode: number,

@@ -58,6 +58,9 @@ export const createMemoryUserRepository = (): UserRepository => {
         verificationCodeHash: input.verificationCodeHash,
         verificationCodeExpiresAt: input.verificationCodeExpiresAt,
         verificationAttempts: 0,
+        verificationCodeSentAt: input.verificationCodeSentAt,
+        verificationCodesSentInWindow: 1,
+        verificationWindowStartedAt: input.verificationCodeSentAt,
         resetTokenHash: null,
         resetTokenExpiresAt: null,
       };
@@ -65,12 +68,32 @@ export const createMemoryUserRepository = (): UserRepository => {
       return structuredClone(user);
     },
 
-    async setVerificationCode(id, code) {
-      update(id, (user) => {
-        user.verificationCodeHash = code.hash;
-        user.verificationCodeExpiresAt = code.expiresAt;
-        user.verificationAttempts = 0;
-      });
+    async issueVerificationCode(id, code, now, policy) {
+      const user = users.get(id);
+      if (!user || user.isVerified) return false;
+
+      const t = now.getTime();
+      const sentAt = user.verificationCodeSentAt?.getTime();
+      if (sentAt !== undefined && sentAt > t - policy.cooldownMs) return false;
+
+      const windowStartedAt = user.verificationWindowStartedAt?.getTime();
+      const windowOpen =
+        windowStartedAt !== undefined && windowStartedAt > t - policy.windowMs;
+      if (windowOpen && user.verificationCodesSentInWindow >= policy.maxPerWindow) {
+        return false;
+      }
+
+      user.verificationCodeHash = code.hash;
+      user.verificationCodeExpiresAt = code.expiresAt;
+      user.verificationAttempts = 0;
+      user.verificationCodeSentAt = now;
+      if (windowOpen) {
+        user.verificationCodesSentInWindow += 1;
+      } else {
+        user.verificationCodesSentInWindow = 1;
+        user.verificationWindowStartedAt = now;
+      }
+      return true;
     },
 
     async registerVerificationAttempt(email, now) {
@@ -99,6 +122,12 @@ export const createMemoryUserRepository = (): UserRepository => {
     async recordLogin(id, now) {
       return update(id, (user) => {
         user.lastLogin = now;
+      });
+    },
+
+    async revokeSessions(id) {
+      return update(id, (user) => {
+        user.tokenVersion += 1;
       });
     },
 

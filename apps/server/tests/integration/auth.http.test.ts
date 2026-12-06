@@ -211,15 +211,16 @@ describe("POST /api/auth/resend-verification", () => {
     expect(mailer.sendVerification).not.toHaveBeenCalled();
   });
 
-  it("issues a new code for an unverified account", async () => {
+  it("answers 429 RESEND_LIMITED when a code was just sent", async () => {
     await request(app).post("/api/auth/signup").send(signupBody).expect(201);
 
-    await request(app)
+    const res = await request(app)
       .post("/api/auth/resend-verification")
       .send({ email: signupBody.email })
-      .expect(200);
+      .expect(429);
 
-    expect(mailer.sendVerification).toHaveBeenCalledTimes(2);
+    expect(res.body).toMatchObject({ success: false, code: "RESEND_LIMITED" });
+    expect(mailer.sendVerification).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -301,6 +302,35 @@ describe("POST /api/auth/logout", () => {
     expect(getSetCookie(res.headers)).toContain("token=;");
 
     await agent.get("/api/auth/check-auth").expect(401);
+  });
+});
+
+describe("POST /api/auth/logout-all", () => {
+  it("requires a session", async () => {
+    await request(app).post("/api/auth/logout-all").expect(401);
+  });
+
+  it("ends the session on every device", async () => {
+    const laptop = request.agent(app);
+    await laptop.post("/api/auth/signup").send(signupBody).expect(201);
+    const code = lastVerificationCode(mailer.sendVerification);
+    await laptop
+      .post("/api/auth/verify-email")
+      .send({ email: signupBody.email, code })
+      .expect(200);
+
+    const phone = request.agent(app);
+    await phone
+      .post("/api/auth/login")
+      .send({ email: signupBody.email, password: PASSWORD })
+      .expect(200);
+    await phone.get("/api/auth/check-auth").expect(200);
+
+    const res = await laptop.post("/api/auth/logout-all").expect(200);
+    expect(getSetCookie(res.headers)).toContain("token=;");
+
+    await laptop.get("/api/auth/check-auth").expect(401);
+    await phone.get("/api/auth/check-auth").expect(401);
   });
 });
 

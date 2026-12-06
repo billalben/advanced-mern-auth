@@ -10,6 +10,7 @@ import {
   BCRYPT_ROUNDS,
   MAX_VERIFICATION_ATTEMPTS,
   RESET_TOKEN_TTL_MS,
+  VERIFICATION_CODE_SEND_POLICY,
 } from "./auth.constants";
 import { createVerificationCode, signAuthToken } from "./auth.tokens";
 import { toPublicUser } from "./auth.mappers";
@@ -22,6 +23,8 @@ export interface AuthServiceDeps {
   mailer: AuthMailer;
   /** Base URL of the client app, used to build password reset links. */
   clientUrl: string;
+  /** Current time; injectable so tests can move past cooldowns/expiry. */
+  now?: () => Date;
 }
 
 const hashesMatch = (a: string, b: string): boolean => {
@@ -49,6 +52,7 @@ export const createAuthService = ({
   users,
   mailer,
   clientUrl,
+  now = () => new Date(),
 }: AuthServiceDeps) => {
   /** Sends an email in the background; failures are logged, never thrown. */
   const sendInBackground = (
@@ -68,7 +72,8 @@ export const createAuthService = ({
 
     if (await users.findByEmail(email)) throw emailTaken();
 
-    const verification = createVerificationCode();
+    const sentAt = now();
+    const verification = createVerificationCode(sentAt);
     let user: User;
     try {
       user = await users.create({
@@ -77,6 +82,7 @@ export const createAuthService = ({
         passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
         verificationCodeHash: verification.hash,
         verificationCodeExpiresAt: verification.expiresAt,
+        verificationCodeSentAt: sentAt,
       });
     } catch (error) {
       if (error instanceof EmailTakenError) throw emailTaken();
@@ -98,7 +104,7 @@ export const createAuthService = ({
   ): Promise<AuthResult> => {
     // Count the attempt atomically before checking the code, so parallel
     // guesses can't get past the attempt limit.
-    const user = await users.registerVerificationAttempt(email, new Date());
+    const user = await users.registerVerificationAttempt(email, now());
 
     if (!user?.verificationCodeHash) {
       throw AppError.badRequest("Invalid or expired verification code");
@@ -115,7 +121,7 @@ export const createAuthService = ({
       throw AppError.badRequest("Invalid or expired verification code");
     }
 
-    const verified = await users.markVerified(user.id, new Date());
+    const verified = await users.markVerified(user.id, now());
     if (!verified) {
       throw AppError.badRequest("Invalid or expired verification code");
     }
@@ -133,11 +139,22 @@ export const createAuthService = ({
     const user = await users.findByEmail(email);
     if (!user || user.isVerified) return;
 
-    const verification = createVerificationCode();
-    await users.setVerificationCode(user.id, {
-      hash: verification.hash,
-      expiresAt: verification.expiresAt,
-    });
+    // Each code allows MAX_VERIFICATION_ATTEMPTS guesses, so codes must be
+    // rate limited too or resending would allow unlimited guessing.
+    const sentAt = now();
+    const verification = createVerificationCode(sentAt);
+    const issued = await users.issueVerificationCode(
+      user.id,
+      { hash: verification.hash, expiresAt: verification.expiresAt },
+      sentAt,
+      VERIFICATION_CODE_SEND_POLICY,
+    );
+    if (!issued) {
+      throw AppError.tooManyRequests(
+        "Please wait before requesting another verification code",
+        "RESEND_LIMITED",
+      );
+    }
 
     sendInBackground(
       mailer.sendVerification(user.email, verification.code),
@@ -164,7 +181,7 @@ export const createAuthService = ({
       );
     }
 
-    const updated = (await users.recordLogin(user.id, new Date())) ?? user;
+    const updated = (await users.recordLogin(user.id, now())) ?? user;
     return { user: toPublicUser(updated), token: issueToken(updated) };
   };
 
@@ -175,7 +192,7 @@ export const createAuthService = ({
     const resetToken = randomBytes(32).toString("base64url");
     await users.setResetToken(user.id, {
       hash: hashToken(resetToken),
-      expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+      expiresAt: new Date(now().getTime() + RESET_TOKEN_TTL_MS),
     });
 
     const resetURL = `${clientUrl}/reset-password/${resetToken}`;
@@ -191,7 +208,7 @@ export const createAuthService = ({
     password: string,
   ): Promise<void> => {
     const tokenHash = hashToken(token);
-    const user = await users.findByValidResetToken(tokenHash, new Date());
+    const user = await users.findByValidResetToken(tokenHash, now());
     if (!user) throw AppError.badRequest("Invalid or expired reset token");
 
     const updated = await users.completePasswordReset(
@@ -215,6 +232,12 @@ export const createAuthService = ({
     return { user: toPublicUser(user) };
   };
 
+  /** Signs the user out everywhere by invalidating all issued JWTs. */
+  const logoutAll = async (userId: string): Promise<void> => {
+    const user = await users.revokeSessions(userId);
+    if (!user) throw AppError.unauthorized("User not found");
+  };
+
   return {
     signup,
     verifyEmail,
@@ -223,6 +246,7 @@ export const createAuthService = ({
     forgotPassword,
     resetPassword,
     checkAuth,
+    logoutAll,
   };
 };
 

@@ -36,6 +36,9 @@ const userSchema = new Schema(
     verificationTokenHash: { type: String, select: false },
     verificationTokenExpiresAt: { type: Date },
     verificationAttempts: { type: Number, default: 0 },
+    verificationCodeSentAt: { type: Date },
+    verificationCodesSentInWindow: { type: Number, default: 0 },
+    verificationWindowStartedAt: { type: Date },
     tokenVersion: { type: Number, default: 0 },
   },
   {

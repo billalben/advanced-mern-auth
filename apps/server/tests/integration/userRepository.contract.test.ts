@@ -6,7 +6,10 @@ import {
   expect,
   it,
 } from "vitest";
-import type { NewUser } from "../../src/modules/auth/user.entity";
+import type {
+  CodeSendPolicy,
+  NewUser,
+} from "../../src/modules/auth/user.entity";
 import {
   EmailTakenError,
   type UserRepository,
@@ -18,6 +21,8 @@ import { repositoryDrivers } from "../helpers/repositories";
  * done when it is added to `repositoryDrivers` and this suite passes.
  */
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const POLICY: CodeSendPolicy = { cooldownMs: MINUTE, windowMs: HOUR, maxPerWindow: 3 };
 const later = () => new Date(Date.now() + HOUR);
 const earlier = () => new Date(Date.now() - HOUR);
 
@@ -27,6 +32,7 @@ const newUser = (overrides: Partial<NewUser> = {}): NewUser => ({
   passwordHash: "password-hash",
   verificationCodeHash: "code-hash",
   verificationCodeExpiresAt: later(),
+  verificationCodeSentAt: new Date(),
   ...overrides,
 });
 
@@ -51,6 +57,7 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
         tokenVersion: 0,
         verificationCodeHash: "code-hash",
         verificationAttempts: 0,
+        verificationCodesSentInWindow: 1,
         resetTokenHash: null,
         resetTokenExpiresAt: null,
       });
@@ -119,17 +126,78 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
       expect(await users.registerVerificationAttempt(user.email, new Date())).toBeNull();
     });
 
-    it("setVerificationCode replaces the code and resets attempts", async () => {
-      const user = await users.create(newUser());
-      await users.registerVerificationAttempt(user.email, new Date());
+    describe("issueVerificationCode", () => {
+      const T0 = new Date("2026-06-01T00:00:00.000Z");
+      const at = (ms: number) => new Date(T0.getTime() + ms);
+      const code = (hash: string) => ({ hash, expiresAt: at(HOUR) });
 
-      const expiresAt = later();
-      await users.setVerificationCode(user.id, { hash: "new-hash", expiresAt });
+      it("replaces the code and resets attempts once the cooldown has passed", async () => {
+        const user = await users.create(newUser({ verificationCodeSentAt: T0 }));
+        await users.registerVerificationAttempt(user.email, T0);
 
-      const updated = await users.findById(user.id);
-      expect(updated?.verificationCodeHash).toBe("new-hash");
-      expect(updated?.verificationCodeExpiresAt?.getTime()).toBe(expiresAt.getTime());
-      expect(updated?.verificationAttempts).toBe(0);
+        expect(
+          await users.issueVerificationCode(user.id, code("new-hash"), at(MINUTE), POLICY),
+        ).toBe(true);
+
+        const updated = await users.findById(user.id);
+        expect(updated).toMatchObject({
+          verificationCodeHash: "new-hash",
+          verificationAttempts: 0,
+          verificationCodeSentAt: at(MINUTE),
+          verificationCodesSentInWindow: 2,
+          verificationWindowStartedAt: T0,
+        });
+        expect(updated?.verificationCodeExpiresAt).toEqual(at(HOUR));
+      });
+
+      it("refuses during the cooldown and changes nothing", async () => {
+        const user = await users.create(newUser({ verificationCodeSentAt: T0 }));
+
+        expect(
+          await users.issueVerificationCode(user.id, code("new-hash"), at(MINUTE - 1), POLICY),
+        ).toBe(false);
+        expect((await users.findById(user.id))?.verificationCodeHash).toBe("code-hash");
+      });
+
+      it("caps codes per window, then starts a new window", async () => {
+        const user = await users.create(newUser({ verificationCodeSentAt: T0 }));
+
+        expect(await users.issueVerificationCode(user.id, code("h2"), at(MINUTE), POLICY)).toBe(true);
+        expect(await users.issueVerificationCode(user.id, code("h3"), at(2 * MINUTE), POLICY)).toBe(true);
+        // 3 codes sent (signup included): the window is full.
+        expect(await users.issueVerificationCode(user.id, code("h4"), at(30 * MINUTE), POLICY)).toBe(false);
+
+        expect(await users.issueVerificationCode(user.id, code("h5"), at(HOUR), POLICY)).toBe(true);
+        expect(await users.findById(user.id)).toMatchObject({
+          verificationCodeHash: "h5",
+          verificationCodesSentInWindow: 1,
+          verificationWindowStartedAt: at(HOUR),
+        });
+      });
+
+      it("refuses for verified, unknown, and malformed ids", async () => {
+        const user = await users.create(newUser({ verificationCodeSentAt: T0 }));
+        await users.markVerified(user.id, T0);
+
+        expect(await users.issueVerificationCode(user.id, code("h"), at(HOUR), POLICY)).toBe(false);
+        expect(
+          await users.issueVerificationCode("000000000000000000000000", code("h"), at(HOUR), POLICY),
+        ).toBe(false);
+        expect(await users.issueVerificationCode("not-an-id", code("h"), at(HOUR), POLICY)).toBe(false);
+      });
+
+      it("issues only one code for many simultaneous requests", async () => {
+        const user = await users.create(newUser({ verificationCodeSentAt: T0 }));
+
+        const results = await Promise.all(
+          Array.from({ length: 5 }, (_, i) =>
+            users.issueVerificationCode(user.id, code(`h${i}`), at(2 * MINUTE), POLICY),
+          ),
+        );
+
+        expect(results.filter(Boolean)).toHaveLength(1);
+        expect((await users.findById(user.id))?.verificationCodesSentInWindow).toBe(2);
+      });
     });
 
     it("markVerified verifies, clears the code, and records the login time", async () => {
@@ -147,6 +215,16 @@ describe.each(repositoryDrivers)("UserRepository contract ($name)", (driver) => 
         lastLogin: now,
       });
       expect(await users.registerVerificationAttempt(user.email, new Date())).toBeNull();
+    });
+  });
+
+  describe("sessions", () => {
+    it("revokeSessions bumps tokenVersion each time", async () => {
+      const user = await users.create(newUser());
+
+      expect((await users.revokeSessions(user.id))?.tokenVersion).toBe(1);
+      expect((await users.revokeSessions(user.id))?.tokenVersion).toBe(2);
+      expect(await users.revokeSessions("not-an-id")).toBeNull();
     });
   });
 

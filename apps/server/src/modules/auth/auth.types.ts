@@ -1,15 +1,9 @@
-import type { Request } from "express";
-
-export interface AuthedRequestBody {
+/** Parsed request data stored by `validateAll` (read via `getValidated`). */
+export interface ValidatedRequestData {
   body?: unknown;
   params?: unknown;
   query?: unknown;
-  userId?: string;
 }
-
-export type AuthedRequest = Request & {
-  validated?: AuthedRequestBody;
-};
 
 export interface PublicUser {
   id: string;

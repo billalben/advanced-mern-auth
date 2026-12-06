@@ -59,6 +59,17 @@ export const useLogoutMutation = () => {
   });
 };
 
+export const useLogoutAllMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => authApi.logoutAll(),
+    onSuccess: () => {
+      queryClient.setQueryData(queryKeys.auth.me(), null);
+    },
+  });
+};
+
 export const useForgotPasswordMutation = () => {
   return useMutation({
     mutationFn: (data: ForgotPasswordInput) => authApi.forgotPassword(data),
