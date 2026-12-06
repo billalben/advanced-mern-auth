@@ -34,7 +34,7 @@ export const toApiError = (error: unknown): ApiError => {
     const status = error instanceof AxiosError ? (error.response?.status ?? 0) : 0;
     return {
       status,
-      message: "Can't reach the server. Please try again in a moment.",
+      message: "The server is unavailable right now. Please try again in a moment.",
       code: "BACKEND_UNAVAILABLE",
     };
   }

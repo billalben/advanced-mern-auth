@@ -30,6 +30,13 @@ export class AppError extends Error {
     return new AppError(404, message, code);
   }
 
+  static serviceUnavailable(
+    message = "Service temporarily unavailable",
+    code?: string,
+  ): AppError {
+    return new AppError(503, message, code);
+  }
+
   static internal(message = "Internal server error", code?: string): AppError {
     return new AppError(500, message, code);
   }

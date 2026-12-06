@@ -28,7 +28,7 @@ const BackendStatusBanner = () => {
     >
       <WifiOff className="text-amber-400 size-5 shrink-0" aria-hidden="true" />
       <span>
-        Can&apos;t reach the server. Some actions are unavailable.{" "}
+        The server is unavailable right now. Some actions are disabled.{" "}
         <span className="text-amber-300">
           {isChecking
             ? "Checking…"

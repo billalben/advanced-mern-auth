@@ -11,7 +11,9 @@ process the client talks to.
 
 - Node.js `>=20`.
 - A reachable MongoDB instance (default URI `mongodb://127.0.0.1:27017`,
-  database `authDB` — chosen by `mongoose.connect`).
+  database `authDB` — chosen by `mongoose.connect`). The server still starts
+  without it: it retries the connection in the background (2 s backoff up to
+  30 s) and `/api/auth/*` returns `503 DATABASE_UNAVAILABLE` until connected.
 - A Resend account + API key + a verified sender address.
 
 ## Setup
@@ -60,12 +62,12 @@ any failure — there are no defaults for the security-sensitive keys.
 
 ```
 src/
-├── server.ts                # entry: connect Mongo, create HTTP server, graceful shutdown
+├── server.ts                # entry: start HTTP server, connect Mongo in the background, graceful shutdown
 ├── app.ts                   # Express app + middleware order + /api mount
 ├── config/
 │   ├── env.schema.ts        # pure zod schema + parseEnv (testable)
 │   ├── env.ts               # dotenv + startup validation (process.exit on failure)
-│   ├── database.ts          # connectDB / disconnectDB (dbName "authDB")
+│   ├── database.ts          # connectWithRetry (backoff) / disconnectDB / health (dbName "authDB")
 │   └── logger.ts            # pino (pretty in dev, JSON in prod)
 ├── modules/auth/
 │   ├── auth.routes.ts       # public route table
@@ -95,7 +97,7 @@ tests/
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
 `mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` + `/api/health` →
-`apiLimiter` on `/api` → `authRouter` on `/api/auth` → `notFoundHandler` →
+`apiLimiter` on `/api` → `requireDatabase` + `authRouter` on `/api/auth` → `notFoundHandler` →
 `errorHandler`.
 
 ### Validation

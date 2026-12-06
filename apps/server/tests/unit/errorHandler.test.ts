@@ -53,4 +53,18 @@ describe("errorHandler", () => {
       "database password leaked",
     );
   });
+
+  it.each([
+    ["a lost connection", Object.assign(new Error("connection lost"), { name: "MongoNetworkError" })],
+    ["a buffered query timeout", new Error("Operation `users.findOne()` buffering timed out after 10000ms")],
+  ])("maps %s to a 503 DATABASE_UNAVAILABLE", (_label, error) => {
+    const res = run(error);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "Service temporarily unavailable. Please try again shortly.",
+      code: "DATABASE_UNAVAILABLE",
+    });
+  });
 });

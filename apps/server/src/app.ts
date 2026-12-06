@@ -14,6 +14,7 @@ import { httpLogger } from "./shared/middlewares/logging/httpLogger";
 import { notFoundHandler } from "./shared/middlewares/errors/notFoundHandler";
 import { errorHandler } from "./shared/middlewares/errors/errorHandler";
 import { checkDatabaseHealth } from "./config/database";
+import { requireDatabase } from "./shared/middlewares/requireDatabase";
 import { fail, ok } from "./shared/http/response";
 import { env } from "./config/env";
 
@@ -52,7 +53,7 @@ export const createApp = (): Express => {
   app.get("/api/health", healthHandler);
 
   app.use("/api", apiLimiter);
-  app.use("/api/auth", authRouter);
+  app.use("/api/auth", requireDatabase, authRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
