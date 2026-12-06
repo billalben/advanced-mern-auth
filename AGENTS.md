@@ -9,7 +9,7 @@ pnpm workspace. Two apps under `apps/`, nothing else.
 - `apps/client` — React 19 + Vite 8 + TS 6 (prerelease) + Tailwind 4 + TanStack Query + react-router-dom v7 + axios. Lint via oxlint.
 - `apps/server` — Express 5 + Mongoose 8 + tsup (ESM, node22) + zod + pino + Resend. Dev via `tsx watch`.
 
-No tests, no formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scripts. Don't waste time looking for them.
+No formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scripts. Server tests live in `apps/server/tests/` and run with Vitest.
 
 ## Commands (run from repo root)
 
@@ -18,7 +18,12 @@ No tests, no formatter, no CI, no pre-commit, no root `lint`/`test`/`format` scr
 pnpm dev:server          # tsx watch src/server.ts (port 5011 by default)
 pnpm build:server        # tsup -> apps/server/dist
 pnpm start:server        # NODE_ENV=production node dist/server.js
-pnpm typecheck:server    # tsc --noEmit (the only typecheck script)
+pnpm typecheck:server    # tsc --noEmit (covers src + tests)
+
+# server tests
+pnpm --filter server test            # vitest run
+pnpm --filter server test:watch      # vitest watch
+pnpm --filter server test:coverage   # coverage report (no gate)
 
 # client
 pnpm dev:client          # vite (http://localhost:5173)
@@ -30,12 +35,20 @@ pnpm --filter client lint
 
 Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't use npm/yarn — `.npmrc` sets pnpm-only behavior (`auto-install-peers`, public-hoist for `@types/react*`).
 
+## Testing
+
+- Runner: Vitest (`apps/server/vitest.config.ts`). Tests live in `apps/server/tests/{unit,integration,helpers}` — keep them out of `src/`.
+- `unit/` is DB-free. `integration/` uses a real ephemeral MongoDB (`mongodb-memory-server`) and fakes only the email provider and, in HTTP tests, the rate limiter.
+- Test behavior, not implementation: assert return values, DB state, HTTP responses, and cookies. Don't assert Mongoose query arguments, exact JWTs/hashes/timestamps, or snapshot HTML.
+- `MONGOMS_VERSION=8.2.6` is pinned in `tests/setup.ts` to reuse the cached binary. The first run may download it.
+- Coverage is reported via `test:coverage` but not gated.
+
 ## Server runtime requirements
 
 - `apps/server/.env` is required; see `apps/server/.env.example`. `src/config/env.ts` validates with zod and `process.exit(1)` on any failure. No defaults for the security-sensitive keys.
 - Required: `MONGODB_URI`, `JWT_SECRET` (min 32 chars), `CLIENT_URL`, `RESEND_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_FROM_NAME`. `EMAIL_PROVIDER` is zod-restricted to `"resend"`.
 - MongoDB must be reachable at the URI. Mongoose connects with `dbName: "authDB"`. No docker-compose or local-db script is provided — start your own mongod.
-- Email is sent fire-and-forget (`void sendXxxEmail(...).catch(logger.error)` in `auth.services.ts`). Failures are logged, not thrown. Don't `await` them in tests.
+- Email is sent fire-and-forget via `fireAndForget(...)` (`shared/async/fireAndForget.ts`) in `auth.services.ts`. Failures are logged, not thrown. Don't `await` them in service code.
 - JWT is delivered via the `token` httpOnly cookie (`sameSite: "strict"`, `secure` only in production). `requireAuth` reads `req.cookies.token`, not the `Authorization` header, and rejects a token whose `ver` claim does not match `User.tokenVersion` (bumped on password reset).
 
 ## Client runtime wiring
@@ -55,8 +68,8 @@ Package manager: `pnpm@9.15.0` (pinned via `packageManager`). Node `>=20`. Don't
 - Validation pattern on the server: routes use `validateAll(schema)` (validates `body`+`params`+`query` together) and `getValidated<T>(req)` in controllers. `resetPassword` is the only route that needs both `params` and `body` — its schema reflects that.
 - Response shape: `{ success: true|false, message?, data? }` via `shared/http/response.ts`. Errors go through `AppError` (`shared/errors/AppError.ts`) and the global `errorHandler`.
 - Email is provider-abstracted in `modules/auth/email/`. Add new providers by extending `EmailProvider` and switching on `env.EMAIL_PROVIDER` in `provider.ts`. The zod enum currently only allows `resend` — extend it too.
-- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.services.ts` — use that, don't return the mongoose doc directly. Reset/verification tokens are stored only as HMAC-SHA256 hashes; unverified users cannot log in (`EMAIL_NOT_VERIFIED`).
-- Routes are mounted at `/api` in `src/app.ts`. The auth router adds `/auth`, so the public surface is `/api/auth/{signup,login,logout,verify-email,resend-verification,forgot-password,reset-password/:token,check-auth}`.
+- Mongoose `User` model lives in `modules/auth/models/user.model.ts`. Public user shape is normalized via `toPublicUser` in `auth.mappers.ts` — use that, don't return the mongoose doc directly. `login`/`verifyEmail` return `{ user, token }`; controllers set the cookie via `auth.tokens.ts`. Reset/verification tokens are stored only as HMAC-SHA256 hashes; unverified users cannot log in (`EMAIL_NOT_VERIFIED`).
+- Routes: `app.use("/api", apiLimiter)` then `app.use("/api/auth", authRouter)` in `src/app.ts`, so the public surface is `/api/auth/{signup,login,logout,verify-email,resend-verification,forgot-password,reset-password/:token,check-auth}`.
 - Both apps have their own `.env`/`.env.example`. `apps/server/.env` is gitignored; `apps/client/.env` is currently empty and unused.
 
 ## Common pitfalls

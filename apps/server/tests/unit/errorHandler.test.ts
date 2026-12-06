@@ -1,0 +1,56 @@
+import type { Request } from "express";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { AppError } from "../../src/shared/errors/AppError";
+import { errorHandler } from "../../src/shared/middlewares/errors/errorHandler";
+import { createFakeResponse } from "../helpers/fakes";
+
+const run = (error: unknown) => {
+  const res = createFakeResponse();
+  errorHandler(error, {} as Request, res, vi.fn());
+  return res;
+};
+
+describe("errorHandler", () => {
+  it("maps ZodError to a 400 validation envelope with field paths", () => {
+    const result = z
+      .object({ body: z.object({ email: z.string().min(1, "required") }) })
+      .safeParse({ body: { email: "" } });
+
+    if (result.success) throw new Error("Expected validation to fail");
+
+    const res = run(result.error);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "Validation failed",
+      code: "VALIDATION_ERROR",
+      data: { fields: [{ path: "body.email", message: "required" }] },
+    });
+  });
+
+  it("maps AppError to its status and code", () => {
+    const res = run(AppError.conflict("User already exists", "EMAIL_TAKEN"));
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "User already exists",
+      code: "EMAIL_TAKEN",
+    });
+  });
+
+  it("hides internal error details behind a generic 500", () => {
+    const res = run(new Error("database password leaked"));
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "Internal server error",
+    });
+    expect(JSON.stringify(res.json.mock.calls[0]?.[0])).not.toContain(
+      "database password leaked",
+    );
+  });
+});

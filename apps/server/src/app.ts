@@ -42,7 +42,8 @@ export const createApp = (): Express => {
     ok(res, { status: "ok", db: "connected" });
   });
 
-  app.use("/api", apiLimiter, authRouter);
+  app.use("/api", apiLimiter);
+  app.use("/api/auth", authRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

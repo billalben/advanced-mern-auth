@@ -1,4 +1,9 @@
-import { Schema, model, type InferSchemaType } from "mongoose";
+import {
+  Schema,
+  model,
+  type HydratedDocument,
+  type InferSchemaType,
+} from "mongoose";
 
 const userSchema = new Schema(
   {
@@ -37,8 +42,7 @@ const userSchema = new Schema(
   },
 );
 
-export type UserDoc = InferSchemaType<typeof userSchema> & {
-  _id: import("mongoose").Types.ObjectId;
-};
+export type UserAttrs = InferSchemaType<typeof userSchema>;
+export type UserDoc = HydratedDocument<UserAttrs>;
 
-export const User = model("User", userSchema);
+export const User = model<UserAttrs>("User", userSchema);

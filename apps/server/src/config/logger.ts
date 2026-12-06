@@ -2,7 +2,12 @@ import pino from "pino";
 import { env } from "./env";
 
 const baseConfig = {
-  level: env.NODE_ENV === "production" ? "info" : "debug",
+  level:
+    env.NODE_ENV === "test"
+      ? "silent"
+      : env.NODE_ENV === "production"
+        ? "info"
+        : "debug",
 };
 
 export const logger = pino(

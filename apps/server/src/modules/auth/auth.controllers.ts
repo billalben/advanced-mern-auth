@@ -10,6 +10,7 @@ import type {
 } from "./auth.schemas";
 import { ok, created, fail } from "../../shared/http/response";
 import { getValidated } from "../../shared/middlewares/validate";
+import { clearAuthCookie, setAuthCookie } from "./auth.tokens";
 
 export const signup = async (req: Request, res: Response): Promise<void> => {
   const { body } = getValidated<{ body: SignupInput }>(req);
@@ -22,13 +23,15 @@ export const verifyEmail = async (
   res: Response,
 ): Promise<void> => {
   const { body } = getValidated<{ body: VerifyEmailInput }>(req);
-  const { user } = await service.verifyEmail(res, body.code);
+  const { user, token } = await service.verifyEmail(body.code);
+  setAuthCookie(res, token);
   ok(res, user, "Email verified successfully");
 };
 
 export const login = async (req: Request, res: Response): Promise<void> => {
   const { body } = getValidated<{ body: LoginInput }>(req);
-  const { user } = await service.login(res, body);
+  const { user, token } = await service.login(body);
+  setAuthCookie(res, token);
   ok(res, user, "Logged in successfully");
 };
 
@@ -46,7 +49,7 @@ export const resendVerification = async (
 };
 
 export const logout = (_req: Request, res: Response): void => {
-  service.logout(res);
+  clearAuthCookie(res);
   ok(res, null, "Logged out successfully");
 };
 
