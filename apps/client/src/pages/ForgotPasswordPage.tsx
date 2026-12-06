@@ -6,6 +6,7 @@ import { ArrowLeft, Loader, Mail } from "lucide-react";
 import { Link } from "react-router-dom";
 import toast from "react-hot-toast";
 import { useForgotPasswordMutation } from "../features/auth/mutations";
+import { useBackendStatus } from "../features/health/useBackendStatus";
 
 const ForgotPasswordPage = () => {
   const [email, setEmail] = useState("");
@@ -13,6 +14,7 @@ const ForgotPasswordPage = () => {
 
   const { mutateAsync: forgotPassword, isPending } =
     useForgotPasswordMutation();
+  const { isDown: isBackendDown } = useBackendStatus();
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -55,8 +57,10 @@ const ForgotPasswordPage = () => {
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              className="w-full rounded-lg bg-linear-to-r from-green-500 to-emerald-600 px-4 py-3 font-bold text-white shadow-lg transition duration-200 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900"
+              className="w-full rounded-lg bg-linear-to-r from-green-500 to-emerald-600 px-4 py-3 font-bold text-white shadow-lg transition duration-200 hover:from-green-600 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
               type="submit"
+              disabled={isPending || isBackendDown}
+              title={isBackendDown ? "Server unavailable" : undefined}
             >
               {isPending ? (
                 <Loader className="mx-auto size-6 animate-spin" />

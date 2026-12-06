@@ -94,7 +94,7 @@ tests/
 ### Middleware order
 
 As wired in `app.ts`: `helmet` → `cors (CLIENT_URL, credentials: true)` →
-`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` →
+`mongoSanitize` → JSON parser → cookie parser → `httpLogger` → `/health` + `/api/health` →
 `apiLimiter` on `/api` → `authRouter` on `/api/auth` → `notFoundHandler` →
 `errorHandler`.
 
@@ -131,7 +131,7 @@ mongoose document directly.
 
 ### Health & request IDs
 
-- `GET /health` (outside `/api`, not rate limited) pings MongoDB and returns
+- `GET /health` and `GET /api/health` (both registered before `apiLimiter`, so not rate limited; the client polls `/api/health` through the Vite proxy) ping MongoDB and return
   `200 { status: "ok", db: "connected" }` or `503` when the database is
   unavailable.
 - `pino-http` assigns every request an ID: it reuses a valid `x-request-id`

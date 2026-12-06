@@ -1,4 +1,8 @@
-import express, { type Express } from "express";
+import express, {
+  type Express,
+  type Request,
+  type Response,
+} from "express";
 import { authRouter } from "./modules/auth/auth.routes";
 import { helmetMiddleware } from "./shared/middlewares/security/helmet";
 import { corsMiddleware } from "./shared/middlewares/security/cors";
@@ -12,6 +16,19 @@ import { errorHandler } from "./shared/middlewares/errors/errorHandler";
 import { checkDatabaseHealth } from "./config/database";
 import { fail, ok } from "./shared/http/response";
 import { env } from "./config/env";
+
+const healthHandler = async (_req: Request, res: Response): Promise<void> => {
+  const dbHealthy = await checkDatabaseHealth();
+
+  if (!dbHealthy) {
+    fail(res, 503, "Service unavailable", {
+      data: { status: "error", db: "unavailable" },
+    });
+    return;
+  }
+
+  ok(res, { status: "ok", db: "connected" });
+};
 
 export const createApp = (): Express => {
   const app = express();
@@ -29,18 +46,10 @@ export const createApp = (): Express => {
     ok(res, null, "welcome to the api");
   });
 
-  app.get("/health", async (_req, res) => {
-    const dbHealthy = await checkDatabaseHealth();
-
-    if (!dbHealthy) {
-      fail(res, 503, "Service unavailable", {
-        data: { status: "error", db: "unavailable" },
-      });
-      return;
-    }
-
-    ok(res, { status: "ok", db: "connected" });
-  });
+  app.get("/health", healthHandler);
+  // Polled by the client; registered before the limiter so polling never
+  // uses up the user's request budget.
+  app.get("/api/health", healthHandler);
 
   app.use("/api", apiLimiter);
   app.use("/api/auth", authRouter);

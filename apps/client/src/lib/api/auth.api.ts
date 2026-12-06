@@ -8,6 +8,7 @@ import type {
   VerifyEmailInput,
 } from "../../features/auth/auth.types";
 import { api } from "./client";
+import { isBackendUnavailableError } from "./health.api";
 
 export interface ApiError {
   status: number;
@@ -29,6 +30,15 @@ export interface ApiSuccess<T> {
 }
 
 export const toApiError = (error: unknown): ApiError => {
+  if (isBackendUnavailableError(error)) {
+    const status = error instanceof AxiosError ? (error.response?.status ?? 0) : 0;
+    return {
+      status,
+      message: "Can't reach the server. Please try again in a moment.",
+      code: "BACKEND_UNAVAILABLE",
+    };
+  }
+
   if (error instanceof AxiosError) {
     const status = error.response?.status ?? 0;
     const data = error.response?.data as ApiFailureBody | undefined;
